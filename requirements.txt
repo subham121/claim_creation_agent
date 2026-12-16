@@ -1,0 +1,3 @@
+# Used by Azure App Service (Oryx build runs `pip install -r requirements.txt`).
+# Installs this package and its dependencies from pyproject.toml.
+.

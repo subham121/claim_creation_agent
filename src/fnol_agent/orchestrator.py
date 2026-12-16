@@ -1,4 +1,10 @@
-"""Entry points around the orchestration graph: one checkpoint thread per email (thread_id = case id)."""
+"""Entry points around the orchestration graph: one checkpoint thread per email (thread_id = case id).
+
+`build_orchestrator(Settings())` wires everything from environment settings (used by the App Service
+web app in api.py): Cosmos DB input and checkpoints, Cosmos DB business rules, Foundry/Azure OpenAI
+reasoning, and placeholder or mock integrations. `default_orchestrator` is the offline wiring used by
+the CLI demo and the tests.
+"""
 from __future__ import annotations
 
 import sqlite3
@@ -11,16 +17,19 @@ from langgraph.types import Command
 
 from .graphs.orchestration import build_orchestration_graph
 from .ingest import FolderSource, InputSource
-from .integrations.clients import Clients, make_http
-from .llm import TieBreaker
+from .integrations.clients import Clients, build_clients
+from .llm import Reasoner, build_reasoner
 from .models import GoldenClaim
+from .settings import Settings
+
+
+class UnknownClaim(ValueError):
+    """A CSR callback named a claim that is not waiting for a CSR."""
 
 
 def local_clients() -> Clients:
-    """Dummy endpoints served in-process (no network)."""
-    from fastapi.testclient import TestClient
-    from .mock_services.app import app
-    return Clients.from_http(TestClient(app, base_url="http://mock.local"))
+    """Dummy endpoints served in-process (no network), or the mock server at FNOL_API_BASE if set."""
+    return build_clients("mock")
 
 
 def sqlite_checkpointer(path: str | Path):
@@ -35,6 +44,9 @@ class ClaimOutcome:
     claim_number: Optional[str] = None
     draft_id: Optional[str] = None
     retries: int = 0
+    verdict: Optional[str] = None
+    reasons: list[str] = field(default_factory=list)
+    summary: Optional[str] = None
 
 
 @dataclass
@@ -48,9 +60,9 @@ class CaseOutcome:
 
 class Orchestrator:
     def __init__(self, source: InputSource, clients: Clients | None = None, checkpointer=None,
-                 tie_breaker: TieBreaker | None = None):
+                 tie_breaker: Reasoner | None = None):
         self.source = source
-        self.graph = build_orchestration_graph(source, clients or Clients.from_http(make_http()),
+        self.graph = build_orchestration_graph(source, clients or build_clients("mock"),
                                                checkpointer or InMemorySaver(), tie_breaker)
 
     @staticmethod
@@ -60,7 +72,7 @@ class Orchestrator:
     @staticmethod
     def _outcome(result: dict[str, Any]) -> CaseOutcome:
         claims = [ClaimOutcome(s["claim_key"], s["status"], s.get("claim_number"), s.get("draft_id"),
-                               s.get("retries", 0))
+                               s.get("retries", 0), s.get("verdict"), s.get("reasons", []), s.get("summary"))
                   for _, s in sorted(result.get("claims", {}).items())]
         waiting = bool(result.get("__interrupt__"))
         return CaseOutcome(case_id=result.get("case_id", "?"),
@@ -68,9 +80,30 @@ class Orchestrator:
                            claims=claims, waiting_for_csr=waiting, history=result.get("history", []))
 
     def run_case(self, case_ref: str) -> CaseOutcome:
-        """Request = the collection of extraction JSONs of one email."""
-        case_id = self.source.load_case(case_ref)[0]["case_id"]
-        return self._outcome(self.graph.invoke({"case_ref": case_ref, "history": []}, self._cfg(case_id)))
+        """Request = the collection of extraction JSONs of one email (folder path or Cosmos case_id).
+        Re-running a finished case replays it; claim creation is idempotent, so no duplicate claim."""
+        try:
+            case_id = self.source.load_case(case_ref)[0]["case_id"]
+        except (LookupError, KeyError, OSError):
+            case_id = str(case_ref)
+        return self._outcome(self.graph.invoke({"case_ref": case_ref, "case_id": case_id, "history": []},
+                                               self._cfg(case_id)))
+
+    def state(self, case_id: str) -> Optional[CaseOutcome]:
+        """Current checkpointed state of a case, or None if it was never run."""
+        snap = self.graph.get_state(self._cfg(case_id))
+        if not snap or not snap.values:
+            return None
+        out = self._outcome({**snap.values, "__interrupt__": snap.interrupts})
+        return out
+
+    def _require_waiting(self, claim_key: str) -> str:
+        case_id, _, lob = claim_key.rpartition("-")
+        snap = self.graph.get_state(self._cfg(case_id)) if case_id else None
+        slot = (snap.values.get("claims", {}).get(lob) if snap and snap.values else None)
+        if not slot or slot.get("status") != "AWAITING_CSR" or not snap.interrupts:
+            raise UnknownClaim(f"{claim_key} is not waiting for a CSR")
+        return case_id
 
     def run_reconciled(self, golden: GoldenClaim) -> CaseOutcome:
         """Request = an already reconciled golden JSON (orchestrator skips reconciliation)."""
@@ -82,14 +115,51 @@ class Orchestrator:
 
     def csr_resubmit(self, claim_key: str, overrides: dict, csr_user: str = "csr") -> CaseOutcome:
         """FNOL Express callback: CSR corrected the draft and resubmitted it."""
+        case_id = self._require_waiting(claim_key)
         event = {"claim_key": claim_key, "action": "resubmit", "overrides": overrides, "csr_user": csr_user}
-        return self._outcome(self.graph.invoke(Command(resume=event), self._cfg(claim_key.rsplit("-", 1)[0])))
+        return self._outcome(self.graph.invoke(Command(resume=event), self._cfg(case_id)))
 
     def csr_close(self, claim_key: str, reason: str) -> CaseOutcome:
+        case_id = self._require_waiting(claim_key)
         event = {"claim_key": claim_key, "action": "close", "reason": reason}
-        return self._outcome(self.graph.invoke(Command(resume=event), self._cfg(claim_key.rsplit("-", 1)[0])))
+        return self._outcome(self.graph.invoke(Command(resume=event), self._cfg(case_id)))
 
 
-def default_orchestrator(samples_root: str | Path, checkpoint_db: str | Path | None = None) -> Orchestrator:
+def default_orchestrator(samples_root: str | Path, checkpoint_db: str | Path | None = None,
+                         reasoner: Reasoner | None = None, clients: Clients | None = None) -> Orchestrator:
+    """Offline wiring: sample folders, mock services, SQLite or in-memory checkpoints, no LLM."""
     cp = sqlite_checkpointer(checkpoint_db) if checkpoint_db else InMemorySaver()
-    return Orchestrator(FolderSource(samples_root), local_clients(), cp)
+    return Orchestrator(FolderSource(samples_root), clients or local_clients(), cp, reasoner)
+
+
+def build_orchestrator(s: Settings | None = None) -> Orchestrator:
+    """Wire the orchestrator from environment settings (Azure App Service or local)."""
+    s = s or Settings()
+    problems = s.check()
+    if problems:
+        raise RuntimeError("invalid configuration: " + "; ".join(problems))
+
+    client = None
+    if "cosmos" in (s.input_source, s.checkpointer, s.config_source):
+        from .azure_cosmos import cosmos_client
+        client = cosmos_client(s.cosmos)
+
+    if s.config_source == "cosmos":
+        from .azure_cosmos import CosmosConfigStore
+        CosmosConfigStore.from_settings(s.cosmos, client).load()
+
+    if s.input_source == "cosmos":
+        from .azure_cosmos import CosmosInputSource
+        source: InputSource = CosmosInputSource.from_settings(s.cosmos, client)
+    else:
+        source = FolderSource(s.samples_dir)
+
+    if s.checkpointer == "cosmos":
+        from .azure_cosmos import cosmos_checkpointer
+        cp = cosmos_checkpointer(s.cosmos)
+    elif s.checkpointer == "sqlite":
+        cp = sqlite_checkpointer(s.sqlite_path)
+    else:
+        cp = InMemorySaver()
+
+    return Orchestrator(source, build_clients(s.integrations), cp, build_reasoner(s.llm, s.openai))

@@ -1,0 +1,105 @@
+"""Web API for Azure App Service (Linux, Python 3.11).
+
+Startup command (App Service > Configuration > General settings):
+
+    gunicorn -k uvicorn.workers.UvicornWorker -w 2 -b 0.0.0.0:8000 --timeout 300 fnol_agent.api:app
+
+Endpoints
+    GET  /health                       liveness + which modes / rules are active (no secrets)
+    POST /cases/{case_id}/run          run the workflow for one email's extraction JSONs (from Cosmos DB)
+    GET  /cases/{case_id}              current checkpointed state of a case
+    POST /cases/reconciled             run from an already reconciled golden claim (skips reconciliation)
+    POST /fnol-express/callback        CSR resubmit / close from FNOL Express (resumes the paused case)
+    POST /admin/config/reload          re-read the business rules from Cosmos DB
+
+Authentication: turn on App Service Authentication (Entra ID) in front of the app, and give the callers
+(the ACU "case ready" trigger and FNOL Express) app-role tokens. Not handled in code here.
+"""
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from typing import Any, Literal, Optional
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from . import config
+from .models import GoldenClaim
+from .orchestrator import Orchestrator, UnknownClaim, build_orchestrator
+from .settings import Settings
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("fnol_agent.api")
+
+
+class CsrCallback(BaseModel):
+    claim_key: str = Field(examples=["EM-1003-AUTO"])
+    action: Literal["resubmit", "close"]
+    overrides: dict[str, Any] = {}
+    csr_user: str = "csr"
+    reason: Optional[str] = None
+
+
+def create_app(orchestrator: Orchestrator | None = None, settings: Settings | None = None) -> FastAPI:
+    state: dict[str, Any] = {"settings": settings or Settings(), "orch": orchestrator}
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        if state["orch"] is None:
+            state["orch"] = build_orchestrator(state["settings"])      # fails fast on bad configuration
+        log.info("fnol_agent ready; rules from %s", config.ACTIVE_SOURCE)
+        yield
+
+    app = FastAPI(title="FNOL agentic workflow", version="0.2.0", lifespan=lifespan)
+
+    def orch() -> Orchestrator:
+        return state["orch"]
+
+    @app.get("/health")
+    def health():
+        s: Settings = state["settings"]
+        return {"status": "ok", "input_source": s.input_source, "checkpointer": s.checkpointer,
+                "config_source": config.ACTIVE_SOURCE, "llm": s.llm,
+                "llm_model": s.openai.reasoning_model or None, "integrations": s.integrations}
+
+    @app.post("/cases/{case_id}/run")
+    def run_case(case_id: str):
+        return asdict(orch().run_case(case_id))
+
+    @app.get("/cases/{case_id}")
+    def get_case(case_id: str):
+        out = orch().state(case_id)
+        if out is None:
+            raise HTTPException(404, f"case {case_id} not found")
+        return asdict(out)
+
+    @app.post("/cases/reconciled")
+    def run_reconciled(golden: GoldenClaim):
+        return asdict(orch().run_reconciled(golden))
+
+    @app.post("/fnol-express/callback")
+    def csr_callback(cb: CsrCallback):
+        try:
+            if cb.action == "resubmit":
+                out = orch().csr_resubmit(cb.claim_key, cb.overrides, cb.csr_user)
+            else:
+                out = orch().csr_close(cb.claim_key, cb.reason or "closed by CSR")
+        except UnknownClaim as e:
+            raise HTTPException(409, str(e))
+        return asdict(out)
+
+    @app.post("/admin/config/reload")
+    def reload_config():
+        s: Settings = state["settings"]
+        if s.config_source != "cosmos":
+            raise HTTPException(400, "FNOL_CONFIG_SOURCE is not 'cosmos'")
+        from .azure_cosmos import CosmosConfigStore
+        changed = CosmosConfigStore.from_settings(s.cosmos).load()
+        return {"source": config.ACTIVE_SOURCE, "overridden": changed}
+
+    return app
+
+
+app = create_app()

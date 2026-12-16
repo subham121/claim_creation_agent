@@ -127,6 +127,8 @@ class DraftRequest(BaseModel):
     golden_claim: dict
     evidence: list[str]
     priority: str = "NORMAL"
+    summary: str | None = None              # Azure OpenAI note for the CSR
+    recommendations: list[dict] = []        # LLM tie-break suggestions per conflicting field
 
 
 @app.post("/fnolexpress/v1/drafts", status_code=201)

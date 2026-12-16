@@ -1,0 +1,95 @@
+"""Azure Cosmos DB (NoSQL API) adapters: extraction JSONs, business-rule configuration and the
+LangGraph checkpointer. Authentication uses managed identity (DefaultAzureCredential) unless a key is set.
+
+Containers (database `fnol` by default):
+
+    extraction_documents  partition key /case_id   one item per GenAI/ACU extraction JSON (id = document_id)
+    app_config            partition key /id        one item {"id": "fnol-business-rules", "rules": {...}}
+    checkpoints           (managed by langchain-azure-cosmosdb's CosmosDBSaverSync)
+
+`tools/seed_cosmos.py` creates the containers and loads the samples and the default rules.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional
+
+from . import config
+from .settings import CosmosSettings
+
+log = logging.getLogger(__name__)
+
+COSMOS_SYSTEM_FIELDS = {"id", "_rid", "_self", "_etag", "_attachments", "_ts", "_lsn"}
+
+
+def cosmos_client(s: CosmosSettings):
+    from azure.cosmos import CosmosClient
+    if s.key:
+        return CosmosClient(s.endpoint, credential=s.key)
+    from azure.identity import DefaultAzureCredential
+    return CosmosClient(s.endpoint, credential=DefaultAzureCredential())
+
+
+def _strip(item: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if k not in COSMOS_SYSTEM_FIELDS}
+
+
+class CosmosInputSource:
+    """InputSource backed by Cosmos DB: all extraction JSONs of one email (case_id)."""
+
+    def __init__(self, container):
+        self.container = container
+
+    @classmethod
+    def from_settings(cls, s: CosmosSettings, client=None) -> "CosmosInputSource":
+        client = client or cosmos_client(s)
+        return cls(client.get_database_client(s.database).get_container_client(s.documents_container))
+
+    def load_case(self, case_ref: str) -> list[dict]:
+        items = self.container.query_items(
+            query="SELECT * FROM c WHERE c.case_id = @case_id",
+            parameters=[{"name": "@case_id", "value": case_ref}],
+            partition_key=case_ref)
+        docs = sorted((_strip(i) for i in items), key=lambda d: d.get("document_id", ""))
+        if not docs:
+            raise LookupError(f"no extraction documents found in Cosmos DB for case {case_ref}")
+        return docs
+
+
+class CosmosConfigStore:
+    """Reads the business-rule document and applies it on top of the defaults in config.py."""
+
+    def __init__(self, container, document_id: str):
+        self.container = container
+        self.document_id = document_id
+
+    @classmethod
+    def from_settings(cls, s: CosmosSettings, client=None) -> "CosmosConfigStore":
+        client = client or cosmos_client(s)
+        container = client.get_database_client(s.database).get_container_client(s.config_container)
+        return cls(container, s.config_document_id)
+
+    def read(self) -> Optional[dict[str, Any]]:
+        from azure.cosmos.exceptions import CosmosResourceNotFoundError
+        try:
+            return self.container.read_item(item=self.document_id, partition_key=self.document_id)
+        except CosmosResourceNotFoundError:
+            return None
+
+    def load(self) -> list[str]:
+        """Apply the document. A missing document keeps the defaults (logged); a malformed one raises."""
+        doc = self.read()
+        if doc is None:
+            log.warning("config document %s not found; using defaults from config.py", self.document_id)
+            return config.apply_overrides({}, source="defaults (cosmos document missing)")
+        version = doc.get("version", "?")
+        changed = config.apply_overrides(doc.get("rules", {}), source=f"cosmos:{self.document_id}@v{version}")
+        log.info("business rules loaded from Cosmos DB (v%s), overridden: %s", version, changed)
+        return changed
+
+
+def cosmos_checkpointer(s: CosmosSettings):
+    """LangGraph checkpointer on Cosmos DB (langchain-azure-cosmosdb)."""
+    from langchain_azure_cosmosdb import CosmosDBSaverSync
+    return CosmosDBSaverSync(database_name=s.database, container_name=s.checkpoints_container,
+                             endpoint=s.endpoint, key=s.key or None)

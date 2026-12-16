@@ -17,16 +17,60 @@
 
 ## Run it
 
+Locally (offline: sample folders, in-process dummy services, no LLM):
+
 ```bash
-pip install -e ".[dev]"            # or: pip install langgraph langgraph-checkpoint-sqlite pydantic httpx fastapi python-dateutil pytest
+uv venv --python 3.11 .venv
+uv pip install --prerelease=if-necessary-or-explicit -e ".[dev]"    # or: pip install -U pip && pip install -e ".[dev]"
 python -m fnol_agent demo          # all 6 sample emails + simulated CSR actions
-python -m pytest -q                # 23 tests
+python -m pytest -q                # 36 tests
 python -m fnol_agent run samples/case_03_auto_conflict --db cp.db
 python -m fnol_agent resume EM-1003-AUTO date_of_loss=2026-12-02 --db cp.db   # CSR resubmit, new process
-python -m fnol_agent graph         # Mermaid of both compiled graphs
+uvicorn fnol_agent.api:app --port 8000                                          # the App Service API
 ```
 
-No network is needed. The dummy endpoints (`mock_services/app.py`) run in-process. To run them as a real server: `uvicorn fnol_agent.mock_services.app:app --port 8099`, then set `FNOL_API_BASE=http://localhost:8099`.
+In Azure (App Service + Cosmos DB + Azure OpenAI in Microsoft Foundry): see [`deploy/README.md`](deploy/README.md)
+and [`.env.example`](.env.example). The modes are switched by environment settings:
+
+| Setting | Azure | Local default | What it controls |
+|---|---|---|---|
+| `FNOL_INPUT_SOURCE` | `cosmos` | `folder` | where extraction JSONs are read from |
+| `FNOL_CHECKPOINTER` | `cosmos` | `memory` (`sqlite` in the CLI with `--db`) | where paused workflows are kept |
+| `FNOL_CONFIG_SOURCE` | `cosmos` | `defaults` | business rules: Cosmos document over the defaults in `config.py` |
+| `FNOL_LLM` | `azure` | `off` | Azure OpenAI reasoning through `langchain-azure-ai`, or rules only |
+| `FNOL_INTEGRATIONS` | `placeholder` | `mock` | third-party APIs: not-yet-built placeholders, or the dummy services |
+
+### API (App Service)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | modes, rule source, model name |
+| POST | `/cases/{case_id}/run` | run one email's extraction JSONs from Cosmos DB |
+| GET | `/cases/{case_id}` | current state of a case |
+| POST | `/cases/reconciled` | run from an already reconciled golden claim |
+| POST | `/fnol-express/callback` | CSR `resubmit` (with `overrides`) or `close`; unknown or not-waiting claims get 409 |
+| POST | `/admin/config/reload` | re-read the business rules from Cosmos DB |
+
+### Where the LLM is used (Azure OpenAI via Foundry)
+
+Routing stays rule-based. The model, called through `langchain_azure_ai.chat_models.AzureAIOpenAIApiChatModel`
+with structured outputs, does three bounded jobs (`llm.py`), each switchable in the Cosmos rules document:
+
+1. **Conflict tie-break.** Picks one cited candidate or says unsure. For a minimum attribute it is only a
+   recommendation shown on the CSR draft; the conflict stays open, so the LLM never alone sends a claim straight through.
+2. **Free-text triage.** Reads loss descriptions, email text and injury notes for injury, fatality or attorney
+   signals. It can only add a triage flag, and a finding is kept only if its quote really appears in the documents.
+3. **CSR summary.** A short plain-language note on the FNOL Express draft.
+
+Any model error falls back to the rules. Calls are traced to Application Insights with
+`AzureAIOpenTelemetryTracer`, without message content unless `FNOL_TRACE_RECORD_CONTENT=true`.
+
+### Third-party APIs: placeholders
+
+Policy, claims search, customer data, Kong/Guidewire claim creation and FNOL Express are not ready yet.
+`integrations/placeholders.py` documents each contract and raises `IntegrationPending`. The orchestrator
+then sends the claim to FNOL Express with the reason, or, if FNOL Express is not ready either, marks the
+case `PARKED`. Re-running a parked case later is safe: claim creation is idempotent.
 
 ## Sample emails (`samples/`)
 
@@ -43,7 +87,10 @@ No network is needed. The dummy endpoints (`mock_services/app.py`) run in-proces
 
 ```
 src/fnol_agent/
-  config.py                 business rules to sign off: required fields, STP thresholds, source priority
+  settings.py               environment settings and modes (Azure vs local)
+  config.py                 business rules (defaults) + overrides from the Cosmos DB rules document
+  azure_cosmos.py           Cosmos DB: extraction JSON source, rules document, LangGraph checkpointer
+  api.py                    FastAPI app for Azure App Service
   models.py                 input document, golden claim, verdicts
   ingest.py                 integration app: load, schema check, assemble, dedupe          (WBS 2)
   normalize.py              dates, phones, IDs, names
@@ -51,12 +98,16 @@ src/fnol_agent/
   agents/validation.py      required fields, data quality, policy + duplicate checks      (WBS 5)
   agents/enrichment.py      fill-only enrichment from the customer data server             (WBS 6)
   agents/stp_gate.py        STP rules, used by the validation agent before calling the middleware (WBS 7.1)
-  integrations/clients.py   policy, claims search, customer data, Kong/Guidewire (idempotent), FNOL Express
+  integrations/clients.py   interfaces + HTTP clients for the dummy services (policy, claims search,
+                            customer data, Kong/Guidewire idempotent create, FNOL Express)
+  integrations/placeholders.py  the real third-party APIs, to be implemented (raise IntegrationPending)
   integrations/guidewire_mapper.py  golden claim -> Guidewire payload                      (WBS 7.2)
   graphs/orchestration.py   LangGraph supervisor: orchestrator hub + 5 spokes (WBS 3)
   orchestrator.py           entry points: run_case, run_reconciled, csr_resubmit, csr_close
-  mock_services/app.py      dummy endpoints (FastAPI)
-  llm.py                    optional, bounded LLM tie-breaker (Azure OpenAI sketch); off by default
+  mock_services/app.py      dummy endpoints (FastAPI) for local runs and tests
+tools/seed_cosmos.py        create Cosmos containers, load the default rules and the sample emails
+deploy/README.md            App Service + Cosmos DB + Foundry deployment steps
+  llm.py                    Azure OpenAI reasoning via langchain-azure-ai (tie-break, text triage, CSR summary)
 ```
 
 The orchestration graph, as compiled by LangGraph (every spoke returns to the hub):
@@ -67,17 +118,17 @@ The sequence diagram is in [`docs/sequence_orchestrator.png`](docs/sequence_orch
 
 ## Design decisions in this scaffold (override freely)
 
-1. **Deterministic orchestration.** Routing reads only the state (reconciled?, verdict, retries). The pilot makes no LLM calls; the tie-breaker hook in `llm.py` may only *choose* among candidates.
+1. **Deterministic orchestration.** Routing reads only the state (reconciled?, verdict, retries). Azure OpenAI analyses text and explains, within the bounds above; it never decides the route.
 2. **One checkpoint thread per email** (`thread_id = EM-1002`). Each LOB is a claim slot inside it that the orchestrator drives independently, so the Auto claim can be created while the GL claim waits on a CSR.
 2a. **Retries:** at most 3 enrichment → validation cycles (`MAX_RETRIES`). Two early exits: verdicts enrichment can't fix go straight to FNOL Express, and a retry that changed nothing stops the loop (`STOP_ON_NO_PROGRESS`; set it to False to always use all 3).
 3. **Conflicts:** two different values, each with confidence ≥ 0.90, from non-email sources. Free-text fields (location, description) never conflict; source priority decides them.
 4. **STP:** every required field ≥ 0.95, less than 50% of required fields sourced only from the email body, no conflicts, no triage flags (injury, fatality, attorney).
 5. **Enrichment is fill-only.** It fills missing fields and confirms low-confidence ones against the system of record. If a system value disagrees with a document, that becomes a conflict instead of an overwrite.
 6. **Guidewire create is idempotent.** Idempotency-Key = claim key. On a 5xx/timeout, the claim writer looks the claim up before retrying (see the test `test_gateway_timeout_recovers_without_duplicate`).
-7. **The CSR loop is a LangGraph `interrupt`.** The state is checkpointed (SQLite here, Cosmos DB in Azure), and FNOL Express resumes it with `Command(resume={"claim_key": ..., "action": "resubmit" | "close", "overrides": {...}})`.
+7. **The CSR loop is a LangGraph `interrupt`.** The state is checkpointed (Cosmos DB in Azure via `langchain-azure-cosmosdb`, SQLite or memory locally), and FNOL Express resumes it with `Command(resume={"claim_key": ..., "action": "resubmit" | "close", "overrides": {...}})`.
 
-## To productionise
-- Swap `FolderSource` for a Cosmos DB / ADLS source, triggered by a Service Bus `case.ready` event.
-- Swap the SQLite checkpointer for a Cosmos DB checkpointer, and point `FNOL_API_BASE` at Kong.
-- Add OpenTelemetry tracing per node, Key Vault for secrets, and per-agent managed identities.
-- Replace the mock contracts with the real Guidewire, FNOL Express and customer-data API specs.
+## Still to do before go-live
+- Implement the placeholders in `integrations/placeholders.py` once the Policy, Claims search, Customer data, Kong/Guidewire and FNOL Express specs arrive (workbook D04 to D11).
+- Trigger `/cases/{case_id}/run` from the ACU "case ready" event (Service Bus or Event Grid) and post submissions to the underwriting queue.
+- Turn on App Service Authentication, VNet integration and private endpoints; move any keys to Key Vault references.
+- Tune STP thresholds and the LLM prompts on the labelled golden dataset before the shadow run.

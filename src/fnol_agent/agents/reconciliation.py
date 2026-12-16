@@ -4,14 +4,16 @@ Turns N per-document JSONs into one golden claim per LOB:
   1. business-process vote (claim vs submission)
   2. LOB bucketing + sanity check (e.g. dashcam tagged GL while the case has an Auto anchor)
   3. per-field merge using the precedence matrix, with conflicts surfaced (never silently picked)
-  4. optional LLM tie-breaker for conflicts (bounded, must cite a candidate)
+  4. Azure OpenAI tie-breaker for conflicts (bounded, must pick a cited candidate). For a minimum
+     attribute the pick is only a recommendation for the CSR; for other fields it resolves the conflict.
+  5. Azure OpenAI free-text triage: injury / fatality / attorney signals with verified quotes
 """
 from __future__ import annotations
 
 from collections import defaultdict
 
 from .. import config
-from ..llm import TieBreaker, NoopTieBreaker
+from ..llm import NoopReasoner, Reasoner
 from ..models import Candidate, Conflict, ExtractionDocument, GoldenClaim, GoldenField
 from ..normalize import comparable, normalize
 
@@ -89,8 +91,8 @@ def merge_field(field: str, cands: list[Candidate]) -> tuple[GoldenField, Confli
 
 
 def build_golden(case_id: str, lob: str, docs: list[ExtractionDocument],
-                 tie_breaker: TieBreaker | None = None) -> GoldenClaim:
-    tie_breaker = tie_breaker or NoopTieBreaker()
+                 tie_breaker: Reasoner | None = None) -> GoldenClaim:
+    tie_breaker = tie_breaker or NoopReasoner()
     per_field: dict[str, list[Candidate]] = defaultdict(list)
     for d in docs:
         for name, fv in d.extraction.fields.items():
@@ -103,22 +105,29 @@ def build_golden(case_id: str, lob: str, docs: list[ExtractionDocument],
         gf, conflict = merge_field(name, cands)
         if conflict:
             decided = tie_breaker.resolve(name, conflict, golden)
-            if decided is not None:                   # LLM picked one candidate, with a citation
+            if decided is not None and name not in config.REQUIRED_FIELDS.get(lob, []):
                 gf = GoldenField(value=decided.value, confidence=decided.confidence,
                                  chosen_by=f"tie_breaker:{decided.source}", candidates=cands)
                 golden.notes.append(f"{name}: conflict resolved by tie-breaker -> {decided.source}")
             else:
+                if decided is not None:               # minimum attribute: the CSR decides, with the hint
+                    conflict.recommended = decided
+                    golden.notes.append(f"{name}: tie-breaker recommends {decided.source}; left for CSR")
                 golden.conflicts.append(conflict)
         golden.fields[name] = gf
     return golden
 
 
 def reconcile(case_id: str, docs: list[ExtractionDocument],
-              tie_breaker: TieBreaker | None = None) -> tuple[list[GoldenClaim], list[str]]:
+              tie_breaker: Reasoner | None = None) -> tuple[list[GoldenClaim], list[str]]:
+    reasoner = tie_breaker or NoopReasoner()
     buckets, notes = bucket_by_lob(docs)
-    goldens = [build_golden(case_id, lob, bdocs, tie_breaker) for lob, bdocs in sorted(buckets.items())]
+    goldens = [build_golden(case_id, lob, bdocs, reasoner) for lob, bdocs in sorted(buckets.items())]
     keys = [g.claim_key for g in goldens]
     for g in goldens:
         g.siblings = [k for k in keys if k != g.claim_key]
         g.notes = notes + g.notes
+        g.text_findings = reasoner.triage_text(g)
+        for f in g.text_findings:
+            notes.append(f"{g.claim_key}: text analysis found {f.flag} in {f.document_id} ({f.evidence!r})")
     return goldens, notes

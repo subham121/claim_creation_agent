@@ -29,7 +29,8 @@ def evaluate(g: GoldenClaim) -> StpResult:
 
     if g.conflicts:
         failed.append(f"open conflicts: {[c.field for c in g.conflicts]}")
-    flags = sorted(f for f in config.TRIAGE_FLAG_FIELDS if g.value(f) is True)
+    flags = sorted({f for f in config.TRIAGE_FLAG_FIELDS if g.value(f) is True}
+                   | {t.flag for t in g.text_findings if t.flag in config.TRIAGE_FLAG_FIELDS})
     if flags:
         failed.append(f"triage flags set: {flags}")
     return StpResult(passed=not failed, min_confidence=round(min_conf, 3), email_only_share=round(share, 3),

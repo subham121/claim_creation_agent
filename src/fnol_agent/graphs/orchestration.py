@@ -11,30 +11,38 @@ Only the orchestrator decides what runs next:
                  │  failed, not retryable / 3 retries used / no progress     │
                  │                            ─► fnol_express_agent ────────┤
                  │  waiting on a CSR          ─► wait_for_csr (interrupt) ──┘
-                 │  submission                ─► route_out ─► END
+                 │  submission / not a claim  ─► route_out ─► END
                  └  all claims settled        ─► finish ─► END
 
 One email can hold several LOBs; each is a "claim slot" the orchestrator drives independently.
+
+Failure handling (workbook S38): if a downstream API fails or is still a placeholder, the agent reports
+SYSTEM_UNAVAILABLE and the claim goes to FNOL Express. If FNOL Express itself cannot take it, the slot is
+PARKED with the reason; re-running the case later is safe because claim creation is idempotent.
 """
 from __future__ import annotations
 
 import operator
 from typing import Annotated, Any, Optional, TypedDict
 
+import httpx
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from .. import config
 from ..agents import enrichment, reconciliation, validation
-from ..ingest import InputSource, assemble_case, validate_documents
-from ..integrations.clients import Clients
-from ..llm import TieBreaker
+from ..ingest import InputRejected, InputSource, assemble_case, validate_documents
+from ..integrations.clients import Clients, UpstreamError
+from ..llm import NoopReasoner, Reasoner
 from ..models import RETRYABLE, Candidate, ExtractionDocument, GoldenClaim, GoldenField, Verdict
 
 # claim-slot statuses
 NEW, ENRICHED, RESUBMITTED = "NEW", "ENRICHED", "RESUBMITTED"            # -> needs validation
 FAILED = "VALIDATION_FAILED"                                             # -> enrich or FNOL Express
-CREATED, AWAITING, CLOSED = "CLAIM_CREATED", "AWAITING_CSR", "CLOSED_BY_CSR"   # settled / parked
+CREATED, AWAITING, CLOSED = "CLAIM_CREATED", "AWAITING_CSR", "CLOSED_BY_CSR"   # settled / waiting
+PARKED = "PARKED"                                    # neither automation nor FNOL Express could take it
+
+SYSTEM_ERRORS = (UpstreamError, httpx.HTTPError)
 
 
 def merge_claims(old: dict | None, new: dict | None) -> dict:
@@ -59,15 +67,21 @@ class CaseState(TypedDict, total=False):
 
 
 def build_orchestration_graph(source: InputSource, clients: Clients, checkpointer=None,
-                              tie_breaker: TieBreaker | None = None):
+                              tie_breaker: Reasoner | None = None):
+    reasoner: Reasoner = tie_breaker or NoopReasoner()
 
     # ------------------------------------------------------------------ receive
     def receive(state: CaseState) -> CaseState:
         if state.get("reconciled"):            # request already carries a reconciled golden JSON
             return {"status": "RECEIVED", "business_process": "CLAIM",
                     "history": ["receive: reconciled JSON received"]}
-        good, errors = validate_documents(source.load_case(state["case_ref"]))
-        case_id, docs, notes = assemble_case(good)
+        try:
+            good, errors = validate_documents(source.load_case(state["case_ref"]))
+            case_id, docs, notes = assemble_case(good)
+        except (InputRejected, LookupError) as e:          # nothing usable: a person must look at it
+            return {"case_id": state.get("case_id") or state["case_ref"], "business_process": "REJECTED",
+                    "reconciled": False, "claims": {}, "status": "RECEIVED",
+                    "history": [f"receive: input rejected - {e}"]}
         bp, bp_notes = reconciliation.decide_business_process(docs)
         return {"case_id": case_id, "documents": [d.model_dump(by_alias=True) for d in docs],
                 "business_process": bp, "reconciled": False, "claims": {}, "status": "RECEIVED",
@@ -107,7 +121,7 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
     # ------------------------------------------------------------------ spokes
     def reconciliation_agent(state: CaseState) -> CaseState:
         docs = [ExtractionDocument.model_validate(d) for d in state["documents"]]
-        goldens, notes = reconciliation.reconcile(state["case_id"], docs, tie_breaker)
+        goldens, notes = reconciliation.reconcile(state["case_id"], docs, reasoner)
         slots = {g.lob: {"claim_key": g.claim_key, "lob": g.lob, "golden": g.model_dump(), "status": NEW,
                          "retries": 0} for g in goldens}
         return {"reconciled": True, "claims": slots,
@@ -119,7 +133,12 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
         lob = state["active"]
         slot = state["claims"][lob]
         g = GoldenClaim.model_validate(slot["golden"])
-        res, created, notes = validation.run(g, clients.policy, clients.claims, clients.guidewire)
+        try:
+            res, created, notes = validation.run(g, clients.policy, clients.claims, clients.guidewire)
+        except SYSTEM_ERRORS as e:
+            return {"claims": {lob: {"status": FAILED, "verdict": Verdict.SYSTEM_UNAVAILABLE.value, "fields": [],
+                                     "reasons": [str(e)], "duplicate_of": None}},
+                    "history": [f"validation_agent [{lob}]: SYSTEM_UNAVAILABLE - {e}"]}
         hist = [f"validation_agent [{lob}]: {n}" for n in notes]
         if created:
             return {"claims": {lob: {"status": CREATED, "verdict": res.verdict.value,
@@ -131,9 +150,14 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
     def enrichment_agent(state: CaseState) -> CaseState:
         lob = state["active"]
         slot = state["claims"][lob]
-        g, changed, notes = enrichment.enrich(GoldenClaim.model_validate(slot["golden"]),
-                                              slot.get("fields", []), clients.customer)
         retries = slot.get("retries", 0) + 1
+        try:
+            g, changed, notes = enrichment.enrich(GoldenClaim.model_validate(slot["golden"]),
+                                                  slot.get("fields", []), clients.customer)
+        except SYSTEM_ERRORS as e:
+            return {"claims": {lob: {"retries": retries, "verdict": Verdict.SYSTEM_UNAVAILABLE.value,
+                                     "reasons": [*slot.get("reasons", []), f"enrichment unavailable: {e}"]}},
+                    "history": [f"enrichment_agent [{lob}] retry {retries}: SYSTEM_UNAVAILABLE - {e}"]}
         stalled = config.STOP_ON_NO_PROGRESS and not changed
         patch = {"golden": g.model_dump(), "retries": retries, "stalled": stalled}
         if not stalled:
@@ -150,12 +174,25 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
             reasons = reasons + [f"attach documents to existing claim {slot['duplicate_of']}"]
         high = slot.get("verdict") == Verdict.TRIAGE_REQUIRED.value
         evidence = sorted({c.evidence_uri for f in g.fields.values() for c in f.candidates if c.evidence_uri})
-        out = clients.fnol_express.create_draft({
-            "claim_key": g.claim_key, "lob": g.lob, "reasons": reasons, "golden_claim": g.model_dump(mode="json"),
-            "evidence": evidence, "priority": "HIGH" if high else "NORMAL"})
-        return {"claims": {lob: {"status": AWAITING, "draft_id": out["draft_id"]}},
+        reasons += [f"text analysis: {t.flag} - \"{t.evidence}\" ({t.document_id})" for t in g.text_findings]
+        summary = reasoner.csr_summary(g, slot.get("verdict", ""), reasons)
+        recommendations = [{"field": c.field, "value": c.recommended.value, "source": c.recommended.source,
+                            "document_id": c.recommended.document_id}
+                           for c in g.conflicts if c.recommended is not None]
+        priority = "HIGH" if high else "NORMAL"
+        try:
+            out = clients.fnol_express.create_draft({
+                "claim_key": g.claim_key, "lob": g.lob, "reasons": reasons, "summary": summary,
+                "recommendations": recommendations, "golden_claim": g.model_dump(mode="json"),
+                "evidence": evidence, "priority": priority})
+        except SYSTEM_ERRORS as e:
+            return {"claims": {lob: {"status": PARKED, "parked_reason": str(e), "reasons": reasons}},
+                    "history": [f"fnol_express_agent [{lob}]: PARKED - FNOL Express unavailable ({e}); "
+                                f"case kept for re-run. Reasons: {'; '.join(reasons)}"]}
+        return {"claims": {lob: {"status": AWAITING, "draft_id": out["draft_id"], "summary": summary}},
                 "history": [f"fnol_express_agent [{lob}]: draft {out['draft_id']} "
-                            f"({'HIGH' if high else 'NORMAL'} priority) - {'; '.join(reasons)}"]}
+                            f"({priority} priority) - {'; '.join(reasons)}"]
+                + ([f"fnol_express_agent [{lob}]: summary for CSR - {summary}"] if summary else [])}
 
     def wait_for_csr(state: CaseState) -> CaseState:
         waiting = [{"claim_key": s["claim_key"], "draft_id": s.get("draft_id"), "reasons": s.get("reasons", [])}
@@ -177,18 +214,26 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
             g.fields[field] = GoldenField(value=value, confidence=1.0, status="csr_override",
                                           chosen_by=f"csr:{user}", candidates=[*(prev.candidates if prev else []), cand])
         g.conflicts = [c for c in g.conflicts if c.field not in overrides]
+        g.text_findings = [t for t in g.text_findings if t.flag not in overrides]   # CSR ruled on that flag
         g.version += 1
         return {"claims": {lob: {"golden": g.model_dump(), "status": RESUBMITTED, "retries": 0, "stalled": False}},
                 "history": [f"wait_for_csr [{lob}]: CSR {user} resubmitted v{g.version} "
                             f"with {sorted(overrides)}"]}
 
     def route_out(state: CaseState) -> CaseState:
-        return {"status": f"ROUTED_OUT_{state.get('business_process')}",
-                "history": ["route_out: not a claim; sent to the underwriting queue"]}
+        bp = state.get("business_process")
+        if bp == "SUBMISSION":
+            # TODO(S07 / D13): post to the underwriting queue once its API is available
+            return {"status": "ROUTED_OUT_SUBMISSION",
+                    "history": ["route_out: new-business submission; for the underwriting queue"]}
+        return {"status": f"MANUAL_REVIEW_{bp}",
+                "history": [f"route_out: business process {bp}; needs manual review (not auto-processed)"]}
 
     def finish(state: CaseState) -> CaseState:
-        summary = ", ".join(f"{s['claim_key']}={s['status']}" for _, s in sorted(state["claims"].items()))
-        return {"status": "COMPLETED", "history": [f"finish: {summary}"]}
+        claims = state["claims"]
+        summary = ", ".join(f"{s['claim_key']}={s['status']}" for _, s in sorted(claims.items()))
+        parked = any(s["status"] == PARKED for s in claims.values())
+        return {"status": "PARKED" if parked else "COMPLETED", "history": [f"finish: {summary}"]}
 
     # ------------------------------------------------------------------ wiring
     g = StateGraph(CaseState)

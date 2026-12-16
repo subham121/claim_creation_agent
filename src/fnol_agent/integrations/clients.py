@@ -1,12 +1,22 @@
 """Clients for every system the agents call (WBS 1.4 interface contracts).
 
-All tools are read-only except GuidewireClient.create_claim and FnolExpressClient.create_draft,
-and only the claim-writer / CSR-handoff nodes receive those (tool permission scoping).
+Each system has an interface (Protocol) and two implementations:
+
+  * the HTTP client in this module, which talks to the local dummy services (`FNOL_INTEGRATIONS=mock`),
+    used for development, tests and demos;
+  * a placeholder in `placeholders.py` (`FNOL_INTEGRATIONS=placeholder`, the Azure default) to be
+    implemented once the real Policy, Claims search, Customer data, Kong/Guidewire and FNOL Express
+    APIs are ready. Until then a placeholder raises IntegrationPending and the orchestrator parks the
+    case or hands it to a CSR, so nothing is lost.
+
+All tools are read-only except create_claim and create_draft, and only the validation agent (claim
+creation) and the FNOL Express agent receive those (tool permission scoping).
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Protocol
 
 import httpx
 
@@ -14,7 +24,38 @@ from .. import config
 
 
 class UpstreamError(Exception):
-    pass
+    """A downstream system failed or rejected the call."""
+
+
+class IntegrationPending(UpstreamError):
+    """The real API is not built yet (placeholder)."""
+
+
+# ------------------------------------------------------------------ interfaces
+class PolicyAPI(Protocol):
+    def get(self, policy_number: str) -> Optional[dict]: ...
+
+
+class ClaimsSearchAPI(Protocol):
+    def find(self, policy_number: str, date_of_loss: str) -> list[dict]: ...
+
+
+class CustomerDataAPI(Protocol):
+    def lookup(self, policy_number: str) -> Optional[dict]: ...
+
+
+class ClaimCreationAPI(Protocol):
+    def create_claim(self, idempotency_key: str, body: dict) -> dict: ...
+    def find_by_ref(self, external_ref: str) -> Optional[dict]: ...
+
+
+class FnolExpressAPI(Protocol):
+    def create_draft(self, body: dict) -> dict: ...
+
+
+def _check(r: httpx.Response, system: str) -> None:
+    if r.status_code >= 400:
+        raise UpstreamError(f"{system} returned {r.status_code}: {r.text[:200]}")
 
 
 def make_http(base_url: str | None = None) -> httpx.Client:
@@ -30,7 +71,7 @@ class PolicyClient:
         r = self.http.get(config.ENDPOINTS.policy.format(policy_number=policy_number))
         if r.status_code == 404:
             return None
-        r.raise_for_status()
+        _check(r, "Policy API")
         return r.json()
 
 
@@ -41,7 +82,7 @@ class ClaimsSearchClient:
     def find(self, policy_number: str, date_of_loss: str) -> list[dict]:
         r = self.http.post(config.ENDPOINTS.claims_search,
                            json={"policy_number": policy_number, "date_of_loss": date_of_loss})
-        r.raise_for_status()
+        _check(r, "Claims search API")
         return r.json()["matches"]
 
 
@@ -53,7 +94,7 @@ class CustomerDataClient:
         r = self.http.get(config.ENDPOINTS.customer, params={"policy_number": policy_number})
         if r.status_code == 404:
             return None
-        r.raise_for_status()
+        _check(r, "Customer data API")
         return r.json()
 
 
@@ -64,13 +105,15 @@ class GuidewireClient:
 
     def find_by_ref(self, external_ref: str) -> Optional[dict]:
         r = self.http.get(config.ENDPOINTS.gw_claims, params={"externalRef": external_ref})
-        r.raise_for_status()
+        _check(r, "Guidewire claim lookup")
         m = r.json()["matches"]
         return m[0] if m else None
 
     def create_claim(self, idempotency_key: str, body: dict) -> dict:
         last_err = None
         for attempt in range(1, config.GW_MAX_RETRIES + 1):
+            if attempt > 1 and config.GW_RETRY_BACKOFF_S:
+                time.sleep(config.GW_RETRY_BACKOFF_S * (attempt - 1))
             try:
                 r = self.http.post(config.ENDPOINTS.gw_claims, json=body,
                                    headers={"Idempotency-Key": idempotency_key})
@@ -98,19 +141,37 @@ class FnolExpressClient:
 
     def create_draft(self, body: dict) -> dict:
         r = self.http.post(config.ENDPOINTS.fnol_express_drafts, json=body)
-        r.raise_for_status()
+        _check(r, "FNOL Express draft API")
         return r.json()
 
 
 @dataclass
 class Clients:
-    policy: PolicyClient
-    claims: ClaimsSearchClient
-    customer: CustomerDataClient
-    guidewire: GuidewireClient
-    fnol_express: FnolExpressClient
+    policy: PolicyAPI
+    claims: ClaimsSearchAPI
+    customer: CustomerDataAPI
+    guidewire: ClaimCreationAPI
+    fnol_express: FnolExpressAPI
 
     @classmethod
     def from_http(cls, http: httpx.Client) -> "Clients":
         return cls(PolicyClient(http), ClaimsSearchClient(http), CustomerDataClient(http),
                    GuidewireClient(http), FnolExpressClient(http))
+
+    @classmethod
+    def placeholders(cls) -> "Clients":
+        from . import placeholders as p
+        return cls(p.PolicyAPIPlaceholder(), p.ClaimsSearchAPIPlaceholder(), p.CustomerDataAPIPlaceholder(),
+                   p.ClaimCreationAPIPlaceholder(), p.FnolExpressAPIPlaceholder())
+
+
+def build_clients(mode: str) -> Clients:
+    """`mock`: in-process dummy services (or a running mock server if FNOL_API_BASE is set).
+    `placeholder`: the not-yet-built third-party APIs."""
+    if mode == "placeholder":
+        return Clients.placeholders()
+    if config.ENDPOINTS.base_url != "http://mock.local":
+        return Clients.from_http(make_http())
+    from fastapi.testclient import TestClient
+    from ..mock_services.app import app
+    return Clients.from_http(TestClient(app, base_url="http://mock.local"))

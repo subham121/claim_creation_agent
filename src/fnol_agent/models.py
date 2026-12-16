@@ -87,6 +87,17 @@ class Conflict(BaseModel):
     field: str
     candidates: list[Candidate]
     note: str = ""
+    recommended: Optional[Candidate] = None   # LLM tie-break suggestion for the CSR (never auto-applied
+                                               # to a minimum attribute)
+
+
+class TextFinding(BaseModel):
+    """A triage signal found by reading free text (Azure OpenAI), with a verified quote."""
+    flag: str                     # one of config.TRIAGE_FLAG_FIELDS
+    evidence: str                 # exact words from the document
+    field: str
+    document_id: Optional[str] = None
+    source: str = "AZURE_OPENAI"
 
 
 class GoldenClaim(BaseModel):
@@ -99,6 +110,7 @@ class GoldenClaim(BaseModel):
     conflicts: list[Conflict] = []
     notes: list[str] = []
     siblings: list[str] = []          # other LOB claims from the same email
+    text_findings: list[TextFinding] = []
 
     @property
     def claim_key(self) -> str:
@@ -118,6 +130,7 @@ class Verdict(str, Enum):
     DUPLICATE = "DUPLICATE"                # not retryable: claim already exists
     TRIAGE_REQUIRED = "TRIAGE_REQUIRED"    # not retryable: injury / fatality / attorney
     CREATE_FAILED = "CREATE_FAILED"        # not retryable: Guidewire rejected or unreachable
+    SYSTEM_UNAVAILABLE = "SYSTEM_UNAVAILABLE"  # not retryable here: a downstream API is down or not built yet
 
 
 RETRYABLE = {Verdict.MISSING_REQUIRED, Verdict.LOW_CONFIDENCE}

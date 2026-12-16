@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fnol-agent"
-version = "0.1.0"
-description = "LangGraph scaffold for the Bkly-FNOL post-ACU agentic workflow"
+version = "0.2.0"
+description = "LangGraph FNOL agentic workflow on Azure (Foundry / Azure OpenAI, Cosmos DB, App Service)"
 requires-python = ">=3.11"
 dependencies = [
   "langgraph>=1.0",
@@ -14,11 +14,22 @@ dependencies = [
   "httpx>=0.27",
   "fastapi>=0.110",
   "python-dateutil>=2.9",
+  # LangChain Azure SDK for Microsoft Foundry (chat models + OpenTelemetry tracing)
+  "langchain-azure-ai[opentelemetry]>=1.4.3",
+  # langchain-azure-ai depends on these pre-releases; listed so pip/uv accept them explicitly
+  "azure-ai-contentsafety>=1.1.0b1",
+  "azure-ai-contentunderstanding>=1.2.0b2",
+  # Cosmos DB: documents, configuration and the LangGraph checkpointer
+  "azure-cosmos>=4.17",
+  "azure-identity>=1.27",
+  "langchain-azure-cosmosdb>=1.2",
+  # App Service web server
+  "uvicorn>=0.29",
+  "gunicorn>=23",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "jsonschema>=4", "uvicorn>=0.29"]
-azure = ["langchain-openai>=0.2"]
+dev = ["pytest>=8", "jsonschema>=4"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
