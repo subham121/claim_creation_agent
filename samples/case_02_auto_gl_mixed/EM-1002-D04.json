@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1002-D04",
+  "case_id": "EM-1002",
+  "email": {
+    "message_id": "<em-1002@mail.example.com>",
+    "thread_id": null,
+    "from": "claims@lakeviewfoods.example.com",
+    "subject": "Incident at Indiranagar store - van and customer injury",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "van_damage.jpg",
+    "mime_type": "image/jpeg",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1002/van_damage.jpg"
+  },
+  "classification": {
+    "line_of_business": "AUTO",
+    "lob_confidence": 0.92,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.9,
+    "document_type": "VEHICLE_IMAGE",
+    "doc_type_confidence": 0.97
+  },
+  "extraction": {
+    "fields": {
+      "damage_severity": {
+        "value": "minor",
+        "confidence": 0.86,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "damage_area": {
+        "value": "rear tailgate",
+        "confidence": 0.88,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

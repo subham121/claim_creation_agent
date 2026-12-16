@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1001-D03",
+  "case_id": "EM-1001",
+  "email": {
+    "message_id": "<em-1001@mail.example.com>",
+    "thread_id": null,
+    "from": "ravi.kumar@example.com",
+    "subject": "Accident claim - car hit at signal",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "rear_bumper.jpg",
+    "mime_type": "image/jpeg",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1001/rear_bumper.jpg"
+  },
+  "classification": {
+    "line_of_business": "AUTO",
+    "lob_confidence": 0.93,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.9,
+    "document_type": "VEHICLE_IMAGE",
+    "doc_type_confidence": 0.98
+  },
+  "extraction": {
+    "fields": {
+      "damage_severity": {
+        "value": "moderate",
+        "confidence": 0.88,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "damage_area": {
+        "value": "rear bumper, boot lid",
+        "confidence": 0.9,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "vehicle_make_model": {
+        "value": "Honda City",
+        "confidence": 0.85,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

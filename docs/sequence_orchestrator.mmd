@@ -1,0 +1,35 @@
+sequenceDiagram
+  autonumber
+  participant SRC as Extraction JSONs
+  participant O as Orchestrator
+  participant R as Reconciliation agent
+  participant V as Validation agent
+  participant E as Enrichment agent
+  participant MW as Middleware (Kong) → Guidewire
+  participant FX as FNOL Express agent
+  participant CSR as CSR
+
+  SRC->>O: request: collection of JSONs for one email
+  O->>O: reconciled? no
+  O->>R: reconcile(collection)
+  R-->>O: one golden JSON per LOB
+  loop until claim created, not retryable, or 3 retries used
+    O->>V: validate(golden vN)
+    alt rules + STP pass
+      V->>MW: create claim (Idempotency-Key = case-LOB)
+      MW-->>V: claim number
+      V-->>O: CLAIM_CREATED
+    else failed (missing / low confidence)
+      V-->>O: status + fields to fix
+      O->>O: retryable and retries < 3?
+      O->>E: enrich(fields)
+      E-->>O: golden vN+1
+    end
+  end
+  opt not retryable (conflict, invalid, duplicate, triage), 3 retries used, or no progress
+    O->>FX: notify(golden, reasons, evidence)
+    FX->>CSR: draft in CSR inbox
+    O-->>O: interrupt (state checkpointed)
+    CSR->>O: resubmit with fixes (resume)
+    O->>V: validate(golden, CSR overrides)
+  end

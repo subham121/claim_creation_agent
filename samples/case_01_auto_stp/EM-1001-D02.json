@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1001-D02",
+  "case_id": "EM-1001",
+  "email": {
+    "message_id": "<em-1001@mail.example.com>",
+    "thread_id": null,
+    "from": "ravi.kumar@example.com",
+    "subject": "Accident claim - car hit at signal",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "police_report_FIR_4471.pdf",
+    "mime_type": "application/pdf",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1001/police_report_FIR_4471.pdf"
+  },
+  "classification": {
+    "line_of_business": "AUTO",
+    "lob_confidence": 0.95,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.97,
+    "document_type": "POLICE_REPORT",
+    "doc_type_confidence": 0.97
+  },
+  "extraction": {
+    "fields": {
+      "police_report_number": {
+        "value": "FIR-4471/2026",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "date_of_loss": {
+        "value": "2026-12-02",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "loss_location": {
+        "value": "MG Road and Brigade Road junction, Bengaluru",
+        "confidence": 0.94,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "driver_name": {
+        "value": "Ravi Kumar",
+        "confidence": 0.96,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "vehicle_vin": {
+        "value": "1HGCM82633A004352",
+        "confidence": 0.93,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

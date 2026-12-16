@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1003-D02",
+  "case_id": "EM-1003",
+  "email": {
+    "message_id": "<em-1003@mail.example.com>",
+    "thread_id": null,
+    "from": "agent@trustline.example.com",
+    "subject": "FNOL - Meera Nair - PA-100777",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "police_report.pdf",
+    "mime_type": "application/pdf",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1003/police_report.pdf"
+  },
+  "classification": {
+    "line_of_business": "AUTO",
+    "lob_confidence": 0.95,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.96,
+    "document_type": "POLICE_REPORT",
+    "doc_type_confidence": 0.97
+  },
+  "extraction": {
+    "fields": {
+      "police_report_number": {
+        "value": "FIR-6031/2026",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "date_of_loss": {
+        "value": "2026-12-03",
+        "confidence": 0.96,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "driver_name": {
+        "value": "Meera Nair",
+        "confidence": 0.96,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1003-D03",
+  "case_id": "EM-1003",
+  "email": {
+    "message_id": "<em-1003@mail.example.com>",
+    "thread_id": null,
+    "from": "agent@trustline.example.com",
+    "subject": "FNOL - Meera Nair - PA-100777",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "email_body.txt",
+    "mime_type": "text/plain",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1003/email_body.txt"
+  },
+  "classification": {
+    "line_of_business": null,
+    "lob_confidence": 0.0,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.94,
+    "document_type": "EMAIL_BODY",
+    "doc_type_confidence": 1.0
+  },
+  "extraction": {
+    "fields": {
+      "reporter_name": {
+        "value": "Karthik S",
+        "confidence": 0.95,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "reporter_role": {
+        "value": "AGENT",
+        "confidence": 0.93,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

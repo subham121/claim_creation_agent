@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bkly-fnol/schemas/extraction_document/1.0",
+  "title": "FNOL extraction output - one JSON per attachment (or per segment of an attachment)",
+  "type": "object",
+  "required": ["schema_version", "document_id", "case_id", "email", "source", "classification", "extraction"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "document_id": {"type": "string", "description": "Unique id of this attachment/segment"},
+    "case_id": {"type": "string", "description": "Correlation id of the email bundle (all attachments of one email share it)"},
+    "email": {
+      "type": "object",
+      "required": ["message_id", "from", "subject", "received_at"],
+      "properties": {
+        "message_id": {"type": "string"},
+        "thread_id": {"type": ["string", "null"]},
+        "from": {"type": "string"},
+        "subject": {"type": "string"},
+        "received_at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["file_name", "mime_type", "evidence_uri"],
+      "properties": {
+        "file_name": {"type": "string"},
+        "mime_type": {"type": "string"},
+        "page_range": {"type": ["string", "null"], "description": "e.g. 1-4 when one PDF was segmented"},
+        "segment_of": {"type": ["string", "null"], "description": "Parent document_id when this is a segment"},
+        "evidence_uri": {"type": "string", "description": "ADLS path of the immutable original"}
+      }
+    },
+    "classification": {
+      "type": "object",
+      "required": ["line_of_business", "business_process", "document_type"],
+      "properties": {
+        "line_of_business": {"enum": ["AUTO", "GL", null]},
+        "lob_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "business_process": {"enum": ["CLAIM", "SUBMISSION", "UNKNOWN"]},
+        "bp_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "document_type": {"enum": [
+          "ACORD_1", "ACORD_2", "ACORD_3", "ACORD_125", "ACORD_126", "ACORD_127", "ACORD_140",
+          "POLICE_REPORT", "VEHICLE_IMAGE", "DASHCAM_VIDEO", "REPAIR_ESTIMATE", "MEDICAL_REPORT",
+          "LOSS_RUN", "EMAIL_BODY", "OTHER"]},
+        "doc_type_confidence": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "extraction": {
+      "type": "object",
+      "required": ["fields"],
+      "properties": {
+        "fields": {
+          "type": "object",
+          "description": "Canonical field name -> extracted value with confidence and location",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["value", "confidence"],
+            "properties": {
+              "value": {},
+              "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+              "page": {"type": ["integer", "null"]},
+              "bbox": {"type": ["array", "null"], "items": {"type": "number"}},
+              "raw_text": {"type": ["string", "null"]}
+            }
+          }
+        }
+      }
+    },
+    "processing": {
+      "type": "object",
+      "properties": {
+        "extracted_at": {"type": "string", "format": "date-time"},
+        "model": {"type": "string"}
+      }
+    }
+  }
+}

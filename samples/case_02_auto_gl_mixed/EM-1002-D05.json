@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1002-D05",
+  "case_id": "EM-1002",
+  "email": {
+    "message_id": "<em-1002@mail.example.com>",
+    "thread_id": null,
+    "from": "claims@lakeviewfoods.example.com",
+    "subject": "Incident at Indiranagar store - van and customer injury",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "dashcam_clip.mp4",
+    "mime_type": "video/mp4",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1002/dashcam_clip.mp4"
+  },
+  "classification": {
+    "line_of_business": "GL",
+    "lob_confidence": 0.62,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.85,
+    "document_type": "DASHCAM_VIDEO",
+    "doc_type_confidence": 0.95
+  },
+  "extraction": {
+    "fields": {
+      "event_summary": {
+        "value": "Van reverses and contacts canopy pole; debris falls near entrance",
+        "confidence": 0.82,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "time_of_loss": {
+        "value": "10:12",
+        "confidence": 0.8,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

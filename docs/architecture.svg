@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="780" viewBox="0 0 1200 780" font-family="Arial, Helvetica, sans-serif">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#333" stroke-width="1.6"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#0a8a5a" stroke-width="1.6"/></marker>
+<marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#d2553f" stroke-width="1.6"/></marker>
+<style>.b{fill:#f5f6f5;stroke:#9aa29d}.ag{fill:#e9f8f0;stroke:#0a8a5a}.hu{fill:#fff0ec;stroke:#d2553f}.t{font-size:15px;font-weight:bold;fill:#111}.s{font-size:12.5px;fill:#555}.l{stroke:#333;stroke-width:1.4;fill:none}.d{stroke:#777;stroke-width:1.2;fill:none;stroke-dasharray:5 4}.n{font-size:12px;font-weight:bold;fill:#fff}</style></defs>
+<rect width="1200" height="780" fill="#fff"/>
+<rect class="b" x="400" y="20" width="400" height="50" rx="8"/><text class="t" x="600" y="42" text-anchor="middle">Request</text><text class="s" x="600" y="60" text-anchor="middle">extraction JSONs (one per attachment) or a reconciled JSON</text>
+<path class="l" d="M600 70V96" marker-end="url(#a)"/>
+<rect class="b" x="400" y="98" width="400" height="50" rx="8"/><text class="t" x="600" y="120" text-anchor="middle">receive</text><text class="s" x="600" y="138" text-anchor="middle">schema check · dedupe · claim vs submission vote</text>
+<path class="l" d="M600 148V176" marker-end="url(#a)"/>
+<rect x="380" y="178" width="440" height="74" rx="10" fill="#0b3b2a" stroke="#0b3b2a"/><text x="600" y="208" text-anchor="middle" font-size="17" font-weight="bold" fill="#fff">ORCHESTRATION AGENT</text><text x="600" y="230" text-anchor="middle" font-size="12.5" fill="#cfe9dc">routes on state · every agent reports back here · max 3 retries</text>
+<rect class="b" x="960" y="190" width="200" height="50" rx="8"/><text class="t" x="1060" y="212" text-anchor="middle">Underwriting queue</text><text class="s" x="1060" y="230" text-anchor="middle">submissions routed out</text>
+<path class="l" d="M820 215H956" marker-end="url(#a)"/>
+<g id="agents">
+<rect class="ag" x="30" y="340" width="200" height="80" rx="8"/><text class="t" x="130" y="368" text-anchor="middle">Reconciliation agent</text><text class="s" x="130" y="388" text-anchor="middle">N JSONs → 1 golden JSON</text><text class="s" x="130" y="405" text-anchor="middle">per LOB</text>
+<rect class="ag" x="260" y="340" width="200" height="80" rx="8"/><text class="t" x="360" y="368" text-anchor="middle">Validation agent</text><text class="s" x="360" y="388" text-anchor="middle">rules + STP checks</text><text class="s" x="360" y="405" text-anchor="middle">on PASS calls middleware</text>
+<rect class="ag" x="490" y="340" width="200" height="80" rx="8"/><text class="t" x="590" y="368" text-anchor="middle">Enrichment agent</text><text class="s" x="590" y="388" text-anchor="middle">fill missing fields</text><text class="s" x="590" y="405" text-anchor="middle">confirm low-confidence</text>
+<rect class="hu" x="720" y="340" width="200" height="80" rx="8"/><text class="t" x="820" y="368" text-anchor="middle">FNOL Express agent</text><text class="s" x="820" y="388" text-anchor="middle">draft + reasons + evidence</text><text class="s" x="820" y="405" text-anchor="middle">priority by triage</text>
+<rect class="hu" x="950" y="340" width="200" height="80" rx="8"/><text class="t" x="1050" y="368" text-anchor="middle">wait_for_csr</text><text class="s" x="1050" y="388" text-anchor="middle">interrupt · checkpoint</text><text class="s" x="1050" y="405" text-anchor="middle">resume on CSR action</text>
+</g>
+<g>
+<path class="l" d="M440 252L115 338" marker-end="url(#a)"/><path class="d" d="M150 338L470 254" marker-end="url(#a)"/>
+<path class="l" d="M520 252L345 338" marker-end="url(#a)"/><path class="d" d="M380 338L545 254" marker-end="url(#a)"/>
+<path class="l" d="M585 252L575 338" marker-end="url(#a)"/><path class="d" d="M610 338L615 254" marker-end="url(#a)"/>
+<path class="l" d="M655 252L805 338" marker-end="url(#a)"/><path class="d" d="M840 338L680 254" marker-end="url(#a)"/>
+<path class="l" d="M740 252L1035 338" marker-end="url(#a)"/><path class="d" d="M1070 338L770 254" marker-end="url(#a)"/>
+</g>
+<g><circle cx="250" cy="303" r="11" fill="#0a8a5a"/><text class="n" x="250" y="307" text-anchor="middle">1</text>
+<circle cx="437" cy="303" r="11" fill="#0a8a5a"/><text class="n" x="437" y="307" text-anchor="middle">2</text>
+<circle cx="580" cy="303" r="11" fill="#0a8a5a"/><text class="n" x="580" y="307" text-anchor="middle">3</text>
+<circle cx="735" cy="303" r="11" fill="#d2553f"/><text class="n" x="735" y="307" text-anchor="middle">4</text>
+<circle cx="900" cy="303" r="11" fill="#d2553f"/><text class="n" x="900" y="307" text-anchor="middle">5</text></g>
+<rect class="b" x="170" y="520" width="200" height="56" rx="8"/><text class="t" x="270" y="544" text-anchor="middle">Policy API</text><text class="s" x="270" y="562" text-anchor="middle">+ claims search (duplicates)</text>
+<rect class="b" x="400" y="520" width="230" height="56" rx="8" stroke="#0a8a5a" stroke-width="2"/><text class="t" x="515" y="544" text-anchor="middle">Middleware (Kong)</text><text class="s" x="515" y="562" text-anchor="middle">→ Guidewire ClaimCenter</text>
+<rect class="b" x="660" y="520" width="200" height="56" rx="8"/><text class="t" x="760" y="544" text-anchor="middle">Customer data server</text><text class="s" x="760" y="562" text-anchor="middle">systems of record</text>
+<rect class="b" x="890" y="520" width="220" height="56" rx="8" stroke="#d2553f" stroke-width="2"/><text class="t" x="1000" y="544" text-anchor="middle">FNOL Express</text><text class="s" x="1000" y="562" text-anchor="middle">CSR inbox</text>
+<path class="l" d="M330 420L280 518" marker-end="url(#a)"/>
+<path d="M400 420L500 518" stroke="#0a8a5a" stroke-width="3" fill="none" marker-end="url(#g)"/><text x="468" y="470" font-size="13" font-weight="bold" fill="#0a8a5a">PASS → create claim</text>
+<path class="l" d="M620 420L740 518" marker-end="url(#a)"/>
+<path d="M850 420L960 518" stroke="#d2553f" stroke-width="2.5" fill="none" marker-end="url(#c)"/>
+<path class="d" d="M1070 518V424" marker-end="url(#a)"/><text class="s" x="1078" y="475">resubmit / close</text>
+<line x1="30" y1="606" x2="1170" y2="606" stroke="#ddd"/>
+<text x="30" y="632" font-size="14" font-weight="bold" fill="#111">Orchestrator routing (solid = dispatch, dashed = agent reports status back)</text>
+<text class="s" x="30" y="656" font-size="13">1  Input is a collection of JSONs, not yet reconciled → Reconciliation agent → one golden JSON per LOB</text>
+<text class="s" x="30" y="678" font-size="13">2  Reconciled JSON (new, enriched or CSR-resubmitted) → Validation agent. On PASS it calls the middleware itself → claim number</text>
+<text class="s" x="30" y="700" font-size="13">3  Validation failed with a retryable status (missing minimum fields, low confidence) and retries &lt; 3 → Enrichment agent → back to 2</text>
+<text class="s" x="30" y="722" font-size="13">4  Not retryable (conflict, invalid policy, duplicate, injury/attorney triage), 3 retries used, or no progress → FNOL Express agent</text>
+<text class="s" x="30" y="744" font-size="13">5  Any claim waiting on a CSR → wait_for_csr pauses the email's thread; the CSR's resubmit resumes it at 2</text>
+</svg>

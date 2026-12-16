@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1002-D06",
+  "case_id": "EM-1002",
+  "email": {
+    "message_id": "<em-1002@mail.example.com>",
+    "thread_id": null,
+    "from": "claims@lakeviewfoods.example.com",
+    "subject": "Incident at Indiranagar store - van and customer injury",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "medical_report_anita_desai.pdf",
+    "mime_type": "application/pdf",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1002/medical_report_anita_desai.pdf"
+  },
+  "classification": {
+    "line_of_business": "GL",
+    "lob_confidence": 0.95,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.95,
+    "document_type": "MEDICAL_REPORT",
+    "doc_type_confidence": 0.97
+  },
+  "extraction": {
+    "fields": {
+      "claimant_name": {
+        "value": "Anita Desai",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "injury_description": {
+        "value": "Laceration on left forearm, 6 stitches",
+        "confidence": 0.94,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "treatment_provider": {
+        "value": "Manipal Hospital, Old Airport Rd",
+        "confidence": 0.95,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

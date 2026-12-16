@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1002-D02",
+  "case_id": "EM-1002",
+  "email": {
+    "message_id": "<em-1002@mail.example.com>",
+    "thread_id": null,
+    "from": "claims@lakeviewfoods.example.com",
+    "subject": "Incident at Indiranagar store - van and customer injury",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "incident_pack.pdf",
+    "mime_type": "application/pdf",
+    "page_range": "5-9",
+    "segment_of": "EM-1002-D01",
+    "evidence_uri": "adls://fnol-landing/EM-1002/incident_pack.pdf"
+  },
+  "classification": {
+    "line_of_business": "GL",
+    "lob_confidence": 0.97,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.98,
+    "document_type": "ACORD_3",
+    "doc_type_confidence": 0.98
+  },
+  "extraction": {
+    "fields": {
+      "policy_number": {
+        "value": "GL-300871",
+        "confidence": 0.99,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "insured_name": {
+        "value": "Lakeview Foods Pvt Ltd",
+        "confidence": 0.98,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "date_of_loss": {
+        "value": "2026-12-06",
+        "confidence": 0.98,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "loss_location": {
+        "value": "100 Ft Road, Indiranagar, Bengaluru",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "loss_description": {
+        "value": "Customer struck by falling canopy debris at store entrance",
+        "confidence": 0.96,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "claimant_name": {
+        "value": "Anita Desai",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "injury_indicator": {
+        "value": true,
+        "confidence": 0.98,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1004-D01",
+  "case_id": "EM-1004",
+  "email": {
+    "message_id": "<em-1004@mail.example.com>",
+    "thread_id": null,
+    "from": "broker@shieldbrokers.example.com",
+    "subject": "Renewal quote request - Lakeview Foods GL",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "ACORD125.pdf",
+    "mime_type": "application/pdf",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1004/ACORD125.pdf"
+  },
+  "classification": {
+    "line_of_business": "GL",
+    "lob_confidence": 0.9,
+    "business_process": "SUBMISSION",
+    "bp_confidence": 0.98,
+    "document_type": "ACORD_125",
+    "doc_type_confidence": 0.98
+  },
+  "extraction": {
+    "fields": {
+      "insured_name": {
+        "value": "Lakeview Foods Pvt Ltd",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "proposed_effective_date": {
+        "value": "2027-01-01",
+        "confidence": 0.96,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

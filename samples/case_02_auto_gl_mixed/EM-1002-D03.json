@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1002-D03",
+  "case_id": "EM-1002",
+  "email": {
+    "message_id": "<em-1002@mail.example.com>",
+    "thread_id": null,
+    "from": "claims@lakeviewfoods.example.com",
+    "subject": "Incident at Indiranagar store - van and customer injury",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "police_report_FIR_5120.pdf",
+    "mime_type": "application/pdf",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1002/police_report_FIR_5120.pdf"
+  },
+  "classification": {
+    "line_of_business": "AUTO",
+    "lob_confidence": 0.94,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.96,
+    "document_type": "POLICE_REPORT",
+    "doc_type_confidence": 0.96
+  },
+  "extraction": {
+    "fields": {
+      "police_report_number": {
+        "value": "FIR-5120/2026",
+        "confidence": 0.96,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "date_of_loss": {
+        "value": "06-12-2026",
+        "confidence": 0.96,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "driver_name": {
+        "value": "Suresh Gowda",
+        "confidence": 0.95,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

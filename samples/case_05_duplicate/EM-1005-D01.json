@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1005-D01",
+  "case_id": "EM-1005",
+  "email": {
+    "message_id": "<em-1005@mail.example.com>",
+    "thread_id": null,
+    "from": "arjun.rao@example.com",
+    "subject": "Re: my accident on 20 Nov",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "ACORD2.pdf",
+    "mime_type": "application/pdf",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1005/ACORD2.pdf"
+  },
+  "classification": {
+    "line_of_business": "AUTO",
+    "lob_confidence": 0.99,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.99,
+    "document_type": "ACORD_2",
+    "doc_type_confidence": 0.99
+  },
+  "extraction": {
+    "fields": {
+      "policy_number": {
+        "value": "PA-400512",
+        "confidence": 0.99,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "insured_name": {
+        "value": "Arjun Rao",
+        "confidence": 0.98,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "insured_phone": {
+        "value": "+91 98860 77881",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "date_of_loss": {
+        "value": "2026-11-20",
+        "confidence": 0.98,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "loss_location": {
+        "value": "Hosur Road, Electronic City",
+        "confidence": 0.96,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "loss_description": {
+        "value": "Two-wheeler collided with car door",
+        "confidence": 0.96,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "vehicle_vin": {
+        "value": "MA3EWDE1S00123456",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "driver_name": {
+        "value": "Arjun Rao",
+        "confidence": 0.97,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

@@ -1,0 +1,36 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	receive(receive)
+	orchestrator(orchestrator)
+	reconciliation_agent(reconciliation_agent)
+	validation_agent(validation_agent)
+	enrichment_agent(enrichment_agent)
+	fnol_express_agent(fnol_express_agent)
+	wait_for_csr(wait_for_csr)
+	route_out(route_out)
+	finish(finish)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> receive;
+	enrichment_agent --> orchestrator;
+	fnol_express_agent --> orchestrator;
+	orchestrator -.-> enrichment_agent;
+	orchestrator -.-> finish;
+	orchestrator -.-> fnol_express_agent;
+	orchestrator -.-> reconciliation_agent;
+	orchestrator -.-> route_out;
+	orchestrator -.-> validation_agent;
+	orchestrator -.-> wait_for_csr;
+	receive --> orchestrator;
+	reconciliation_agent --> orchestrator;
+	validation_agent --> orchestrator;
+	wait_for_csr --> orchestrator;
+	finish --> __end__;
+	route_out --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

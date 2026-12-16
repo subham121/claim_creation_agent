@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1004-D03",
+  "case_id": "EM-1004",
+  "email": {
+    "message_id": "<em-1004@mail.example.com>",
+    "thread_id": null,
+    "from": "broker@shieldbrokers.example.com",
+    "subject": "Renewal quote request - Lakeview Foods GL",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "loss_run_2023_2026.xlsx",
+    "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1004/loss_run_2023_2026.xlsx"
+  },
+  "classification": {
+    "line_of_business": "GL",
+    "lob_confidence": 0.88,
+    "business_process": "SUBMISSION",
+    "bp_confidence": 0.93,
+    "document_type": "LOSS_RUN",
+    "doc_type_confidence": 0.96
+  },
+  "extraction": {
+    "fields": {
+      "total_incurred": {
+        "value": "185000",
+        "confidence": 0.93,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}

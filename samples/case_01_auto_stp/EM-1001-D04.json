@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "document_id": "EM-1001-D04",
+  "case_id": "EM-1001",
+  "email": {
+    "message_id": "<em-1001@mail.example.com>",
+    "thread_id": null,
+    "from": "ravi.kumar@example.com",
+    "subject": "Accident claim - car hit at signal",
+    "received_at": "2026-12-10T09:02:11Z"
+  },
+  "source": {
+    "file_name": "email_body.txt",
+    "mime_type": "text/plain",
+    "page_range": null,
+    "segment_of": null,
+    "evidence_uri": "adls://fnol-landing/EM-1001/email_body.txt"
+  },
+  "classification": {
+    "line_of_business": null,
+    "lob_confidence": 0.0,
+    "business_process": "CLAIM",
+    "bp_confidence": 0.92,
+    "document_type": "EMAIL_BODY",
+    "doc_type_confidence": 1.0
+  },
+  "extraction": {
+    "fields": {
+      "reporter_name": {
+        "value": "Ravi Kumar",
+        "confidence": 0.95,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "reporter_role": {
+        "value": "INSURED",
+        "confidence": 0.9,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "insured_phone": {
+        "value": "9845011223",
+        "confidence": 0.9,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "date_of_loss": {
+        "value": "2 Dec 2026",
+        "confidence": 0.85,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      },
+      "loss_description": {
+        "value": "My car was hit from behind at the signal on MG Road",
+        "confidence": 0.8,
+        "page": 1,
+        "bbox": null,
+        "raw_text": null
+      }
+    }
+  },
+  "processing": {
+    "extracted_at": "2026-12-10T09:15:00Z",
+    "model": "ACU-extract-v1"
+  }
+}
