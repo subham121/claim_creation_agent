@@ -6,7 +6,7 @@ Date: 16 Dec 2026 · Code base: `Berkley_FNOL/agentic` (from `fnol_agent_scaffol
 
 The scaffold is a working, deterministic LangGraph implementation of the hub-and-spoke design in `architecture.png` and `sequence_orchestrator.png`. Every agent in the diagrams exists, every routing rule (1 to 5) is coded, and all 17 steps of the sequence diagram run end to end against in-process dummy endpoints. The workspace installs cleanly, all 23 tests pass, the six sample emails produce the expected outcomes, and the CSR pause/resume works across processes with a SQLite checkpoint.
 
-What is missing is everything around the core: the real intake trigger, real system integrations, the FNOL Express callback API, failure handling for downstream outages, document attachment and acknowledgements, observability, security and Azure deployment. Of the 40 build tickets in `FNOL_technical_sequence_flow.xlsx`, about 24 are built against mocks, 11 are partly built and 5 are not started. None of the 23 design and infrastructure tickets (AD01 to AD12, IN01 to IN12) are code work, but the scaffold already gives drafts for several of them.
+What is missing is everything around the core: the real intake trigger, real system integrations, the FNOL Express callback API, failure handling for downstream outages, document attachment and acknowledgements, observability, security and Azure deployment. Of the 40 build tickets in `FNOL_technical_sequence_flow.xlsx`, 23 are built against mocks, 12 are partly built and 5 are not started. None of the 24 design and infrastructure tickets (AD01 to AD12, IN01 to IN12) are code work, but the scaffold already gives drafts for several of them.
 
 ## 2. Workspace setup
 
