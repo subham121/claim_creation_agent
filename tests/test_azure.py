@@ -198,3 +198,68 @@ def test_api_run_callback_and_state():
             "claim_key": "EM-1003-AUTO", "action": "resubmit", "overrides": {"date_of_loss": "2026-12-02"}}).json()
         assert done["claims"][0]["status"] == "CLAIM_CREATED"
         assert http.get("/cases/EM-404").status_code == 404
+
+
+# ------------------------------------------------------------------ reconciled JSON store
+def test_every_reconciled_version_is_stored_with_its_status():
+    orch = default_orchestrator(SAMPLES)
+    orch.run_case("case_02_auto_gl_mixed")
+    auto = [r for r in orch.claims.for_case("EM-1002") if r["lob"] == "AUTO"]
+    assert [(r["version"], r["stage"], r["status"]) for r in auto] == [
+        (1, "RECONCILED", "VALIDATION_FAILED"), (2, "ENRICHED", "CLAIM_CREATED")]
+    assert auto[1]["claim_number"].startswith("CLM-AU-") and auto[1]["golden"]["fields"]["insured_phone"]
+    gl = orch.claims.latest("EM-1002-GL")
+    assert gl["status"] == "AWAITING_CSR" and gl["draft_id"] and gl["verdict"] == "TRIAGE_REQUIRED"
+
+
+def test_csr_resubmission_is_a_new_stored_version():
+    orch = default_orchestrator(SAMPLES)
+    orch.run_case("case_03_auto_conflict")
+    orch.csr_resubmit("EM-1003-AUTO", {"date_of_loss": "2026-12-02"})
+    latest = orch.claims.latest("EM-1003-AUTO")
+    assert (latest["version"], latest["stage"], latest["status"]) == (2, "CSR_RESUBMITTED", "CLAIM_CREATED")
+    assert latest["golden"]["fields"]["date_of_loss"]["status"] == "csr_override"
+    assert orch.claims.for_case("EM-1003")[0]["status"] == "AWAITING_CSR"        # v1 keeps its outcome
+
+
+def test_claim_store_outage_does_not_stop_the_workflow():
+    class Broken:
+        def save(self, record): raise RuntimeError("cosmos down")
+        def latest(self, k): return None
+        def for_case(self, c): return []
+    out = Orchestrator(FolderSourceForTests(), build_clients("mock"), claim_store=Broken()).run_case("case_01_auto_stp")
+    assert out.claims[0].status == "CLAIM_CREATED"
+
+
+def test_cosmos_claim_store_round_trip():
+    from fnol_agent.azure_cosmos import CosmosClaimStore
+
+    class Container:
+        def __init__(self): self.items = {}
+        def upsert_item(self, item): self.items[item["id"]] = {**item, "_etag": "e"}
+        def query_items(self, query, parameters, partition_key):
+            hits = [i for i in self.items.values() if i["case_id"] == partition_key]
+            if "TOP 1" in query:
+                hits = sorted((i for i in hits if i["claim_key"] == parameters[0]["value"]),
+                              key=lambda i: -i["version"])[:1]
+            return hits
+    store = CosmosClaimStore(Container())
+    orch = Orchestrator(FolderSourceForTests(), build_clients("mock"), claim_store=store)
+    orch.run_case("case_06_low_confidence")
+    assert [r["version"] for r in store.for_case("EM-1006")] == [1, 2]
+    assert store.latest("EM-1006-AUTO")["status"] == "CLAIM_CREATED" and "_etag" not in store.latest("EM-1006-AUTO")
+
+
+def test_api_returns_stored_reconciled_json():
+    app = create_app(orchestrator=default_orchestrator(SAMPLES), settings=Settings())
+    with TestClient(app) as http:
+        http.post("/cases/case_01_auto_stp/run")
+        rec = http.get("/claims/EM-1001-AUTO").json()
+        assert rec["status"] == "CLAIM_CREATED" and rec["golden"]["lob"] == "AUTO"
+        assert len(http.get("/cases/EM-1001/claims").json()) == 1
+        assert http.get("/claims/EM-404-AUTO").status_code == 404
+
+
+def FolderSourceForTests():
+    from fnol_agent.ingest import FolderSource
+    return FolderSource(SAMPLES)

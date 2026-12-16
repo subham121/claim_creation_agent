@@ -9,6 +9,8 @@ Endpoints
     POST /cases/{case_id}/run          run the workflow for one email's extraction JSONs (from Cosmos DB)
     GET  /cases/{case_id}              current checkpointed state of a case
     POST /cases/reconciled             run from an already reconciled golden claim (skips reconciliation)
+    GET  /cases/{case_id}/claims       every stored version of the case's reconciled JSON, with status
+    GET  /claims/{claim_key}           latest reconciled JSON of one claim (case_id-LOB), with status
     POST /fnol-express/callback        CSR resubmit / close from FNOL Express (resumes the paused case)
     POST /admin/config/reload          re-read the business rules from Cosmos DB
 
@@ -61,6 +63,7 @@ def create_app(orchestrator: Orchestrator | None = None, settings: Settings | No
     def health():
         s: Settings = state["settings"]
         return {"status": "ok", "input_source": s.input_source, "checkpointer": s.checkpointer,
+                "claim_store": s.claim_store,
                 "config_source": config.ACTIVE_SOURCE, "llm": s.llm,
                 "llm_model": s.openai.reasoning_model or None, "integrations": s.integrations}
 
@@ -74,6 +77,17 @@ def create_app(orchestrator: Orchestrator | None = None, settings: Settings | No
         if out is None:
             raise HTTPException(404, f"case {case_id} not found")
         return asdict(out)
+
+    @app.get("/cases/{case_id}/claims")
+    def case_claims(case_id: str):
+        return orch().claims.for_case(case_id)
+
+    @app.get("/claims/{claim_key}")
+    def latest_claim(claim_key: str):
+        rec = orch().claims.latest(claim_key)
+        if rec is None:
+            raise HTTPException(404, f"no reconciled claim stored for {claim_key}")
+        return rec
 
     @app.post("/cases/reconciled")
     def run_reconciled(golden: GoldenClaim):

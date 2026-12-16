@@ -5,6 +5,7 @@ Containers (database `fnol` by default):
 
     extraction_documents  partition key /case_id   one item per GenAI/ACU extraction JSON (id = document_id)
     app_config            partition key /id        one item {"id": "fnol-business-rules", "rules": {...}}
+    reconciled_claims     partition key /case_id   one item per golden-claim version (see claim_store.py)
     checkpoints           (managed by langchain-azure-cosmosdb's CosmosDBSaverSync)
 
 `tools/seed_cosmos.py` creates the containers and loads the samples and the default rules.
@@ -86,6 +87,38 @@ class CosmosConfigStore:
         changed = config.apply_overrides(doc.get("rules", {}), source=f"cosmos:{self.document_id}@v{version}")
         log.info("business rules loaded from Cosmos DB (v%s), overridden: %s", version, changed)
         return changed
+
+
+class CosmosClaimStore:
+    """Reconciled (golden) claim versions with their workflow status, queryable by case and claim."""
+
+    def __init__(self, container):
+        self.container = container
+
+    @classmethod
+    def from_settings(cls, s: CosmosSettings, client=None) -> "CosmosClaimStore":
+        client = client or cosmos_client(s)
+        return cls(client.get_database_client(s.database).get_container_client(s.claims_container))
+
+    def save(self, record: dict[str, Any]) -> None:
+        self.container.upsert_item(record)
+
+    def latest(self, claim_key: str) -> Optional[dict[str, Any]]:
+        case_id = claim_key.rpartition("-")[0]
+        items = list(self.container.query_items(
+            query="SELECT TOP 1 * FROM c WHERE c.claim_key = @k ORDER BY c.version DESC",
+            parameters=[{"name": "@k", "value": claim_key}], partition_key=case_id))
+        return _strip_system(items[0]) if items else None
+
+    def for_case(self, case_id: str) -> list[dict[str, Any]]:
+        items = self.container.query_items(              # sorted here: no composite index needed
+            query="SELECT * FROM c WHERE c.case_id = @c",
+            parameters=[{"name": "@c", "value": case_id}], partition_key=case_id)
+        return sorted((_strip_system(i) for i in items), key=lambda r: (r["claim_key"], r["version"]))
+
+
+def _strip_system(item: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if not k.startswith("_")}
 
 
 def cosmos_checkpointer(s: CosmosSettings):

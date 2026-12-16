@@ -31,6 +31,7 @@ from langgraph.types import interrupt
 
 from .. import config
 from ..agents import enrichment, reconciliation, validation
+from ..claim_store import ClaimStore, NullClaimStore, SafeClaimStore
 from ..ingest import InputRejected, InputSource, assemble_case, validate_documents
 from ..integrations.clients import Clients, UpstreamError
 from ..llm import NoopReasoner, Reasoner
@@ -67,8 +68,21 @@ class CaseState(TypedDict, total=False):
 
 
 def build_orchestration_graph(source: InputSource, clients: Clients, checkpointer=None,
-                              tie_breaker: Reasoner | None = None):
+                              tie_breaker: Reasoner | None = None, claim_store: ClaimStore | None = None):
     reasoner: Reasoner = tie_breaker or NoopReasoner()
+    store = SafeClaimStore(claim_store or NullClaimStore())
+
+    def persisted(fn):
+        """After an agent updates claim slots, store each slot's reconciled JSON version and status."""
+        def run(state: CaseState) -> CaseState:
+            out = fn(state)
+            for lob, patch in (out.get("claims") or {}).items():
+                slot = {**(state.get("claims") or {}).get(lob, {}), **patch}
+                if "golden" in slot:
+                    store.record(slot)
+            return out
+        run.__name__ = fn.__name__
+        return run
 
     # ------------------------------------------------------------------ receive
     def receive(state: CaseState) -> CaseState:
@@ -123,7 +137,7 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
         docs = [ExtractionDocument.model_validate(d) for d in state["documents"]]
         goldens, notes = reconciliation.reconcile(state["case_id"], docs, reasoner)
         slots = {g.lob: {"claim_key": g.claim_key, "lob": g.lob, "golden": g.model_dump(), "status": NEW,
-                         "retries": 0} for g in goldens}
+                         "stage": "RECONCILED", "retries": 0} for g in goldens}
         return {"reconciled": True, "claims": slots,
                 "history": [f"reconciliation_agent: {len(docs)} JSONs -> "
                             + ", ".join(f"{g.claim_key} ({len(g.fields)} fields, {len(g.conflicts)} conflicts)"
@@ -162,6 +176,7 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
         patch = {"golden": g.model_dump(), "retries": retries, "stalled": stalled}
         if not stalled:
             patch["status"] = ENRICHED
+            patch["stage"] = "ENRICHED"
         return {"claims": {lob: patch},
                 "history": [f"enrichment_agent [{lob}] retry {retries}: {'; '.join(notes)}"]}
 
@@ -216,7 +231,8 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
         g.conflicts = [c for c in g.conflicts if c.field not in overrides]
         g.text_findings = [t for t in g.text_findings if t.flag not in overrides]   # CSR ruled on that flag
         g.version += 1
-        return {"claims": {lob: {"golden": g.model_dump(), "status": RESUBMITTED, "retries": 0, "stalled": False}},
+        return {"claims": {lob: {"golden": g.model_dump(), "status": RESUBMITTED, "stage": "CSR_RESUBMITTED",
+                                 "retries": 0, "stalled": False, "verdict": None, "reasons": []}},
                 "history": [f"wait_for_csr [{lob}]: CSR {user} resubmitted v{g.version} "
                             f"with {sorted(overrides)}"]}
 
@@ -243,7 +259,7 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
     g.add_node("receive", receive)
     g.add_node("orchestrator", orchestrator)
     for name, fn in spokes.items():
-        g.add_node(name, fn)
+        g.add_node(name, persisted(fn))
         g.add_edge(name, "orchestrator")              # every agent reports back to the hub
     g.add_node("route_out", route_out)
     g.add_node("finish", finish)

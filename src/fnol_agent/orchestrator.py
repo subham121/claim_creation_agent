@@ -15,6 +15,7 @@ from typing import Any, Optional
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
+from .claim_store import ClaimStore, InMemoryClaimStore, NullClaimStore
 from .graphs.orchestration import build_orchestration_graph
 from .ingest import FolderSource, InputSource
 from .integrations.clients import Clients, build_clients
@@ -60,10 +61,11 @@ class CaseOutcome:
 
 class Orchestrator:
     def __init__(self, source: InputSource, clients: Clients | None = None, checkpointer=None,
-                 tie_breaker: Reasoner | None = None):
+                 tie_breaker: Reasoner | None = None, claim_store: ClaimStore | None = None):
         self.source = source
+        self.claims = claim_store if claim_store is not None else InMemoryClaimStore()
         self.graph = build_orchestration_graph(source, clients or build_clients("mock"),
-                                               checkpointer or InMemorySaver(), tie_breaker)
+                                               checkpointer or InMemorySaver(), tie_breaker, self.claims)
 
     @staticmethod
     def _cfg(case_id: str) -> dict:
@@ -162,4 +164,12 @@ def build_orchestrator(s: Settings | None = None) -> Orchestrator:
     else:
         cp = InMemorySaver()
 
-    return Orchestrator(source, build_clients(s.integrations), cp, build_reasoner(s.llm, s.openai))
+    if s.claim_store == "cosmos":
+        from .azure_cosmos import CosmosClaimStore
+        store: ClaimStore = CosmosClaimStore.from_settings(s.cosmos, client)
+    elif s.claim_store == "memory":
+        store = InMemoryClaimStore()
+    else:
+        store = NullClaimStore()
+
+    return Orchestrator(source, build_clients(s.integrations), cp, build_reasoner(s.llm, s.openai), store)

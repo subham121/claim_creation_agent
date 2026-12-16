@@ -45,6 +45,7 @@ def main() -> None:
         docs = db.create_container_if_not_exists(s.documents_container, PartitionKey("/case_id"))
         cfg = db.create_container_if_not_exists(s.config_container, PartitionKey("/id"))
         db.create_container_if_not_exists(s.checkpoints_container, PartitionKey("/partition_key"))
+        db.create_container_if_not_exists(s.claims_container, PartitionKey("/case_id"))
 
     cfg.upsert_item(default_rules_document(s.config_document_id))
     print(f"wrote {s.config_container}/{s.config_document_id}")

@@ -8,6 +8,7 @@ Modes let the same code run in Azure and on a laptop:
     FNOL_INPUT_SOURCE   cosmos | folder           where extraction JSONs are read from
     FNOL_CHECKPOINTER   cosmos | sqlite | memory  where paused workflows are persisted
     FNOL_CONFIG_SOURCE  cosmos | defaults         where business rules come from
+    FNOL_CLAIM_STORE    cosmos | memory | off     where every reconciled (golden) JSON version is stored
     FNOL_LLM            azure  | off              Azure OpenAI via Microsoft Foundry (langchain-azure-ai),
                                                   or deterministic fallbacks only
     FNOL_INTEGRATIONS   placeholder | mock        third-party APIs: not-yet-built placeholders, or local dummies
@@ -34,6 +35,7 @@ class CosmosSettings:
     config_container: str = field(default_factory=lambda: _env("COSMOSDB_CONFIG_CONTAINER", "app_config"))
     config_document_id: str = field(default_factory=lambda: _env("COSMOSDB_CONFIG_DOCUMENT_ID", "fnol-business-rules"))
     checkpoints_container: str = field(default_factory=lambda: _env("COSMOSDB_CHECKPOINTS_CONTAINER", "checkpoints"))
+    claims_container: str = field(default_factory=lambda: _env("COSMOSDB_CLAIMS_CONTAINER", "reconciled_claims"))
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,7 @@ class Settings:
     input_source: str = field(default_factory=lambda: _env("FNOL_INPUT_SOURCE", "folder"))
     checkpointer: str = field(default_factory=lambda: _env("FNOL_CHECKPOINTER", "memory"))
     config_source: str = field(default_factory=lambda: _env("FNOL_CONFIG_SOURCE", "defaults"))
+    claim_store: str = field(default_factory=lambda: _env("FNOL_CLAIM_STORE", "memory"))
     llm: str = field(default_factory=lambda: _env("FNOL_LLM", "off"))
     integrations: str = field(default_factory=lambda: _env("FNOL_INTEGRATIONS", "mock"))
     samples_dir: str = field(default_factory=lambda: _env("FNOL_SAMPLES_DIR", "samples"))
@@ -74,12 +77,13 @@ class Settings:
         """Return configuration problems (empty = ready). Called at start-up so a bad deploy fails fast."""
         problems = []
         allowed = {"input_source": {"cosmos", "folder"}, "checkpointer": {"cosmos", "sqlite", "memory"},
-                   "config_source": {"cosmos", "defaults"}, "llm": {"azure", "off"},
+                   "config_source": {"cosmos", "defaults"}, "claim_store": {"cosmos", "memory", "off"},
+                   "llm": {"azure", "off"},
                    "integrations": {"placeholder", "mock"}}
         for name, values in allowed.items():
             if getattr(self, name) not in values:
                 problems.append(f"FNOL_{name.upper()}={getattr(self, name)!r}; expected one of {sorted(values)}")
-        uses_cosmos = "cosmos" in (self.input_source, self.checkpointer, self.config_source)
+        uses_cosmos = "cosmos" in (self.input_source, self.checkpointer, self.config_source, self.claim_store)
         if uses_cosmos and not self.cosmos.endpoint:
             problems.append("COSMOSDB_ENDPOINT is required when any FNOL_* setting is 'cosmos'")
         if self.llm == "azure":
@@ -95,4 +99,5 @@ class Settings:
 def azure_profile() -> dict[str, str]:
     """The App Service settings for a full Azure deployment (documented in deploy/README.md)."""
     return {"FNOL_INPUT_SOURCE": "cosmos", "FNOL_CHECKPOINTER": "cosmos", "FNOL_CONFIG_SOURCE": "cosmos",
+            "FNOL_CLAIM_STORE": "cosmos",
             "FNOL_LLM": "azure", "FNOL_INTEGRATIONS": "placeholder"}

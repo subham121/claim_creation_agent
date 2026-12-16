@@ -23,7 +23,7 @@ Locally (offline: sample folders, in-process dummy services, no LLM):
 uv venv --python 3.11 .venv
 uv pip install --prerelease=if-necessary-or-explicit -e ".[dev]"    # or: pip install -U pip && pip install -e ".[dev]"
 python -m fnol_agent demo          # all 6 sample emails + simulated CSR actions
-python -m pytest -q                # 36 tests
+python -m pytest -q                # 41 tests
 python -m fnol_agent run samples/case_03_auto_conflict --db cp.db
 python -m fnol_agent resume EM-1003-AUTO date_of_loss=2026-12-02 --db cp.db   # CSR resubmit, new process
 uvicorn fnol_agent.api:app --port 8000                                          # the App Service API
@@ -37,6 +37,7 @@ and [`.env.example`](.env.example). The modes are switched by environment settin
 | `FNOL_INPUT_SOURCE` | `cosmos` | `folder` | where extraction JSONs are read from |
 | `FNOL_CHECKPOINTER` | `cosmos` | `memory` (`sqlite` in the CLI with `--db`) | where paused workflows are kept |
 | `FNOL_CONFIG_SOURCE` | `cosmos` | `defaults` | business rules: Cosmos document over the defaults in `config.py` |
+| `FNOL_CLAIM_STORE` | `cosmos` | `memory` | where every version of the reconciled JSON is stored, with its status |
 | `FNOL_LLM` | `azure` | `off` | Azure OpenAI reasoning through `langchain-azure-ai`, or rules only |
 | `FNOL_INTEGRATIONS` | `placeholder` | `mock` | third-party APIs: not-yet-built placeholders, or the dummy services |
 
@@ -48,8 +49,18 @@ and [`.env.example`](.env.example). The modes are switched by environment settin
 | POST | `/cases/{case_id}/run` | run one email's extraction JSONs from Cosmos DB |
 | GET | `/cases/{case_id}` | current state of a case |
 | POST | `/cases/reconciled` | run from an already reconciled golden claim |
+| GET | `/cases/{case_id}/claims` | every stored version of the case's reconciled JSON |
+| GET | `/claims/{claim_key}` | latest reconciled JSON of one claim, with status, verdict, claim number or draft |
 | POST | `/fnol-express/callback` | CSR `resubmit` (with `overrides`) or `close`; unknown or not-waiting claims get 409 |
 | POST | `/admin/config/reload` | re-read the business rules from Cosmos DB |
+
+### Reconciled JSON in Cosmos DB
+
+Every version of each claim's reconciled (golden) JSON is stored in the `reconciled_claims` container
+(partition key `/case_id`, id `{claim_key}-v{version}`): v1 from reconciliation, then one version per
+enrichment that changed data and per CSR resubmission. Each record carries the stage, the current status,
+verdict and reasons, and the claim number or FNOL Express draft. Writes are best effort: a store outage is
+logged and never blocks a claim. See `claim_store.py`.
 
 ### Where the LLM is used (Azure OpenAI via Foundry)
 
@@ -89,7 +100,8 @@ case `PARKED`. Re-running a parked case later is safe: claim creation is idempot
 src/fnol_agent/
   settings.py               environment settings and modes (Azure vs local)
   config.py                 business rules (defaults) + overrides from the Cosmos DB rules document
-  azure_cosmos.py           Cosmos DB: extraction JSON source, rules document, LangGraph checkpointer
+  azure_cosmos.py           Cosmos DB: extraction JSON source, rules document, reconciled claims, checkpointer
+  claim_store.py            reconciled JSON versions + status (Cosmos, in-memory or off)
   api.py                    FastAPI app for Azure App Service
   models.py                 input document, golden claim, verdicts
   ingest.py                 integration app: load, schema check, assemble, dedupe          (WBS 2)

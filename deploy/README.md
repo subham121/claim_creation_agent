@@ -18,6 +18,7 @@ az cosmosdb sql database create -g $RG -a $COSMOS -n fnol
 az cosmosdb sql container create -g $RG -a $COSMOS -d fnol -n extraction_documents -p /case_id
 az cosmosdb sql container create -g $RG -a $COSMOS -d fnol -n app_config -p /id
 az cosmosdb sql container create -g $RG -a $COSMOS -d fnol -n checkpoints -p /partition_key
+az cosmosdb sql container create -g $RG -a $COSMOS -d fnol -n reconciled_claims -p /case_id
 ```
 
 Load the default business rules (and the sample emails, for a test environment) from your machine
@@ -42,7 +43,7 @@ az webapp config set -g $RG -n $APP --startup-file \
   "gunicorn -k uvicorn.workers.UvicornWorker -w 2 -b 0.0.0.0:8000 --timeout 300 fnol_agent.api:app"
 az webapp config appsettings set -g $RG -n $APP --settings \
   SCM_DO_BUILD_DURING_DEPLOYMENT=true PRE_BUILD_COMMAND="pip install -U pip" \
-  FNOL_INPUT_SOURCE=cosmos FNOL_CHECKPOINTER=cosmos FNOL_CONFIG_SOURCE=cosmos \
+  FNOL_INPUT_SOURCE=cosmos FNOL_CHECKPOINTER=cosmos FNOL_CONFIG_SOURCE=cosmos FNOL_CLAIM_STORE=cosmos \
   FNOL_LLM=azure FNOL_INTEGRATIONS=placeholder \
   COSMOSDB_ENDPOINT=https://$COSMOS.documents.azure.com:443/ COSMOSDB_DATABASE=fnol \
   FOUNDRY_PROJECT_ENDPOINT=https://<resource>.services.ai.azure.com/api/projects/<project> \
@@ -92,6 +93,7 @@ those to call `/cases/*` and `/fnol-express/callback`.
 |---|---|---|
 | Extraction JSONs | Cosmos DB `extraction_documents` | `azure_cosmos.CosmosInputSource` |
 | Business rules | Cosmos DB `app_config` | `azure_cosmos.CosmosConfigStore`, `config.apply_overrides` |
+| Reconciled JSON, every version + status | Cosmos DB `reconciled_claims` | `azure_cosmos.CosmosClaimStore`, `claim_store.py` |
 | Paused workflows (CSR loop) | Cosmos DB `checkpoints` | `langchain_azure_cosmosdb.CosmosDBSaverSync` |
 | Text analysis and reasoning | Azure OpenAI in Foundry | `llm.AzureOpenAIReasoner` (`langchain_azure_ai.chat_models.AzureAIOpenAIApiChatModel`) |
 | Tracing | Application Insights | `langchain_azure_ai.callbacks.tracers.AzureAIOpenTelemetryTracer` |
