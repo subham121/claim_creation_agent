@@ -15,6 +15,7 @@ Language could make the validation and enrichment agents more robust, and are de
 | 6 | Validation data flow and API contracts | `agents/validation.py`, `integrations/contracts.py` |
 | 7 | Claim creation through Kong | `agents/claim_creation.py` |
 | 8 | Enrichment planning and the validation/enrichment loop guard | `agents/enrichment.py`, `agents/loop_control.py`, `integrations/resilience.py` |
+| 8a | Logging and audit across the pipeline | `observability/`, used by every module |
 | 9 | Suggested: LLM reasoning in the orchestrator | not implemented |
 | 10 | Suggested: LLM and Azure AI Language for validation and enrichment | not implemented |
 
@@ -414,6 +415,30 @@ after `BREAKER_FAILURE_THRESHOLD` (5) consecutive failures the breaker opens and
 A placeholder API (`IntegrationPending`) is not counted as an outage. `GET /health` shows every breaker's state.
 For several App Service instances, the same pattern can be backed by a shared store, or by Azure API Management /
 Kong circuit breaking in front of the APIs.
+
+---
+
+## 8a. Logging and audit across the pipeline
+
+Every step of the flow appears in the logs (`fnol_agent` logger, JSON in Azure) and in the `audit_events` container.
+Each log line carries `transaction_id`, `case_id` and `run_id` where they apply, so you can follow one request from
+intake to claim.
+
+| Where | Log line | Audit event (`type`) |
+|---|---|---|
+| Intake: submitted, picked, pre-check decision, processing error, final status | `REQUEST TX-1 IN_PROGRESS: picked by ... (attempt 1, waited 0.2 s)` | `request` (name = status, `reason_code`, `worker_id`, `attempt`, `result`) |
+| Pre-checks, validation checks, loop guard, helpers | `STEP START/END check precheck.stale ok in 0.1 ms` (DEBUG) | inside the agent's `node` event |
+| Graph run | `RUN START run_case` … `RUN END ok in 60 ms: receive > orchestrator > ...` | `run` with a summary (time per agent, tokens, API calls, retries, decisions, loop history, breaker events) |
+| Every node | `NODE START/END`, state diff | `node` (input view, output patch, duration, status) |
+| Orchestrator routing | `ROUTE orchestrator -> validation_agent \| reason` | `decision` (next agent, claim key, reason, slot status) |
+| Validation / enrichment loop | `LOOP GUARD [AUTO] stop: MAX_RETRIES ... (attempt 5/5, verdict ...)` | `loop_guard` (continue/stop, iteration, reason, verdict, last fingerprints) |
+| External APIs (policy, claims search, customer data, Kong, FNOL Express) | `STEP ... tool` | `tool` and `api_call` (request, response, latency, status), `retry` |
+| Circuit breakers | `CIRCUIT policy opened after 5 consecutive failures` (WARNING) | `circuit_breaker` (opened, rejected, half_open, closed; API, failures) |
+| LLM calls | — | `llm_call` (model, tokens, latency, input, output) |
+
+`GET /cases/{case_id}/audit?type=request&type=decision` returns a case's request history and routing decisions.
+Payloads go through `PayloadPolicy` (secrets masked, size capped; `FNOL_AUDIT_CAPTURE_PAYLOADS=false` keeps only
+timings and statuses). PII masking is a planned task (J2.2).
 
 ---
 

@@ -3,7 +3,7 @@
 **Input:** one extraction/classification JSON per email attachment (or per segment of an attachment), produced by GenAI/ACU. All files share one schema: [`schemas/extraction_document.schema.json`](schemas/extraction_document.schema.json).
 **Output:** for each email and line of business, either a claim created in Guidewire ClaimCenter (through the Kong middleware) or a draft in FNOL Express for a CSR, with the workflow paused until the CSR acts. Submissions are routed out.
 
-**Full design:** [docs/PIPELINE_DESIGN.md](docs/PIPELINE_DESIGN.md) (intake queue, state, reconciliation strategy, validation contracts, Kong interface, enrichment loop and circuit breakers, LLM / Azure AI Language suggestions).
+**Full design:** [docs/PIPELINE_DESIGN.md](docs/PIPELINE_DESIGN.md); development task breakdown: [docs/DEVELOPMENT_TASKS.md](docs/DEVELOPMENT_TASKS.md) (intake queue, state, reconciliation strategy, validation contracts, Kong interface, enrichment loop and circuit breakers, LLM / Azure AI Language suggestions).
 
 **Intake:** `POST /requests` (transaction id + case id) is schema-checked and queued `READY` in the Cosmos `request_queue` container. Workers take requests FIFO with an ETag lease, run pre-checks (stale, duplicate case, already processed, no input, documents pending) and hand the case to the orchestrator. Request statuses: READY, IN_PROGRESS, WAITING, CLAIM_CREATED, PARTIALLY_CREATED, CLAIM_FAILED, REJECTED, DUPLICATE.
 
@@ -73,7 +73,10 @@ and [`.env.example`](.env.example). The modes are switched by environment settin
 
 Two generic helper modules, usable by any LangGraph workflow:
 
-**`observability/logger.py`: how the graph ran.** Every line carries `run_id`, `case_id`, `node` and
+Pipeline events (intake requests, routing decisions, the loop guard, circuit breakers) use `observe_event`, which
+writes a log line and an audit event together. The full table is in [docs/PIPELINE_DESIGN.md §8a](docs/PIPELINE_DESIGN.md).
+
+**`observability/logger.py`: how the graph ran.** Every line carries `run_id`, `transaction_id`, `case_id`, `node` and
 `step`, so one run can be pulled out of the logs with a single filter. For each run it logs:
 
 ```

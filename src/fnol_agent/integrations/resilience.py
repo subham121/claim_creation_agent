@@ -9,6 +9,7 @@ are not failures. The breakers live for the process, so they protect every case 
 from __future__ import annotations
 
 import functools
+import logging
 import threading
 import time
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 import httpx
 
 from .. import config
+from ..observability import observe_event
 from .clients import IntegrationPending, UpstreamError
 
 
@@ -36,19 +38,34 @@ class CircuitBreaker:
             return "closed"
         return "half_open" if time.monotonic() - self.opened_at >= config.BREAKER_RESET_SECONDS else "open"
 
+    def _event(self, name: str, message: str, level: int = logging.WARNING) -> None:
+        observe_event("circuit_breaker", name, f"CIRCUIT {self.name} {message}", level=level,
+                      status="ok" if name == "closed" else "error", api=self.name, failures=self.failures)
+
     def before(self) -> None:
-        if self.state == "open":
+        state = self.state
+        if state == "open":
+            self._event("rejected", f"open: call refused ({self.failures} consecutive failures)")
             raise CircuitOpen(f"{self.name}: circuit open after {self.failures} consecutive failures")
+        if state == "half_open":
+            self._event("half_open", "half-open: letting one trial call through", logging.INFO)
 
     def success(self) -> None:
         with self._lock:
+            was_open = self.opened_at is not None
             self.failures, self.opened_at = 0, None
+        if was_open:
+            self._event("closed", "closed: trial call succeeded", logging.INFO)
 
     def failure(self) -> None:
         with self._lock:
             self.failures += 1
-            if self.failures >= config.BREAKER_FAILURE_THRESHOLD or self.opened_at is not None:
+            opening = self.failures >= config.BREAKER_FAILURE_THRESHOLD or self.opened_at is not None
+            if opening:
                 self.opened_at = time.monotonic()
+        if opening:
+            self._event("opened", f"opened after {self.failures} consecutive failures "
+                                  f"(cool-down {config.BREAKER_RESET_SECONDS:g} s)")
 
 
 class Breakers:

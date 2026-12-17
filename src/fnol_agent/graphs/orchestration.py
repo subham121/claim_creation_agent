@@ -23,6 +23,7 @@ SYSTEM_UNAVAILABLE and the claim goes to FNOL Express; if FNOL Express is down t
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
 import httpx
@@ -36,8 +37,7 @@ from ..ingest import InputRejected, InputSource, assemble_case, validate_documen
 from ..integrations.clients import Clients, UpstreamError
 from ..llm import NoopReasoner, Reasoner
 from ..models import Candidate, EnrichmentAttempt, ExtractionDocument, GoldenClaim, GoldenField, Hint, Verdict
-from ..observability import Auditor, observe_node
-from ..observability.logger import current_context
+from ..observability import Auditor, current_context, observe_event, observe_node
 from ..state import (AWAITING, CLOSED, CREATED, ENRICHED, FAILED, NEEDS_VALIDATION, NEW, PARKED, RESUBMITTED,
                      VALIDATED, CaseState, merge_claims, new_slot, now)
 
@@ -139,6 +139,10 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
     def orchestrator(state: CaseState) -> CaseState:
         def go(nxt: str, why: str, key: Optional[str] = None, claims: Optional[dict] = None) -> CaseState:
             label = f" [{key}]" if key else ""
+            slot = (state.get("claims") or {}).get(key or "", {})
+            # DEBUG: log_node already writes the ROUTE line at INFO; this adds the audit record
+            observe_event("decision", nxt, f"DECISION -> {nxt}{label}: {why}", level=logging.DEBUG, auditor=auditor,
+                          claim_key=slot.get("claim_key"), reason=why, slot_status=slot.get("status"))
             out: dict[str, Any] = {"next": nxt, "active": key, "history": [f"ORCHESTRATOR -> {nxt}{label}: {why}"]}
             if claims:
                 out["claims"] = claims
@@ -164,6 +168,13 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
                 return go("claim_creation_agent", "validation passed; create the claim through Kong", key)
             if st == FAILED:
                 reason = loop_control.stop_reason(slot)
+                lp = slot.get("loop") or {}
+                observe_event("loop_guard", "stop" if reason else "continue",
+                              f"LOOP GUARD [{key}] {'stop: ' + reason if reason else 'continue'} "
+                              f"(attempt {lp.get('iteration', 0)}/{config.MAX_RETRIES}, verdict {slot.get('verdict')})",
+                              auditor=auditor, claim_key=slot.get("claim_key"), iteration=lp.get("iteration", 0),
+                              reason=reason, verdict=slot.get("verdict"),
+                              fingerprints=(lp.get("fingerprints") or [])[-3:])
                 if reason:
                     loop = {**(slot.get("loop") or {}), "stop_reason": reason}
                     return go("fnol_express_agent", reason, key, {key: {"loop": loop}})

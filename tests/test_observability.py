@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
+from fnol_agent import config
 from fnol_agent.api import create_app
 from fnol_agent.integrations.clients import GuidewireClient
 from fnol_agent.observability import (Auditor, InMemoryAuditSink, PayloadPolicy, configure_logging, log_node,
@@ -200,3 +201,48 @@ def test_state_diff_and_step_decorator():
                      "ROUTE adder -> finish", "RUN END test ok"):
         assert expected in text, expected
     logging.getLogger().handlers.clear()
+
+
+def test_pipeline_events_reach_logs_and_audit(monkeypatch):
+    """Intake lifecycle, routing decisions, the loop guard and breaker changes are logged and audited."""
+    import io
+    from fnol_agent.integrations.clients import UpstreamError
+    from fnol_agent.integrations.resilience import Breakers
+    from fnol_agent.intake import InMemoryRequestQueue, IntakeService
+    from fnol_agent.observability import configure_logging
+
+    buf = io.StringIO()
+    configure_logging("INFO", "json", buf)
+    sink = InMemoryAuditSink()
+    orch = Orchestrator(FolderSource(SAMPLES), build_clients("mock"), auditor=Auditor(sink))
+    svc = IntakeService(InMemoryRequestQueue(), orch)
+    svc.submit({"transaction_id": "TX-LOG", "case_id": "EM-1002", "case_ref": "case_02_auto_gl_mixed"})
+    svc.drain()
+    events = sink.query("EM-1002")
+    req = [e["name"] for e in events if e["type"] == "request"]
+    assert req == ["READY", "IN_PROGRESS", "WAITING"]
+    run = next(e for e in events if e["type"] == "run")
+    assert run["transaction_id"] == "TX-LOG"
+    assert run["summary"]["decisions"][:2] == ["reconciliation_agent", "validation_agent [EM-1002-AUTO]"]
+    assert run["summary"]["loop"]["EM-1002-GL"][-1]["decision"] == "stop"
+    lines = [json.loads(l) for l in buf.getvalue().splitlines()]
+    assert any(l["msg"].startswith("LOOP GUARD [GL] stop: NOT_RETRYABLE") for l in lines)
+    assert any(l["msg"].startswith("REQUEST TX-LOG WAITING") and l.get("transaction_id") == "TX-LOG"
+               for l in lines)
+
+    monkeypatch.setattr(config, "BREAKER_FAILURE_THRESHOLD", 1)
+
+    class Down:
+        def get(self, pn):
+            raise UpstreamError("503")
+    api = Breakers().wrap(Down(), "policy")
+    with Auditor(sink).run("EM-BRK", "probe"):
+        for _ in range(2):
+            try:
+                api.get("x")
+            except UpstreamError:
+                pass
+    brk = [e for e in sink.query("EM-BRK") if e["type"] == "circuit_breaker"]
+    configure_logging("INFO", "text")
+    assert [(e["name"], e["api"]) for e in brk] == [("opened", "policy"), ("rejected", "policy")]
+    assert any("CIRCUIT policy opened" in l for l in buf.getvalue().splitlines())

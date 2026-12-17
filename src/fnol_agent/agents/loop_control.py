@@ -17,12 +17,14 @@ from __future__ import annotations
 from typing import Optional
 
 from .. import config
+from ..observability import log_step
 from ..models import RETRYABLE, Verdict
 from ..state import ClaimSlot, now
 from .enrichment import plan
 from ..models import GoldenClaim, Hint
 
 
+@log_step(kind="helper")
 def stop_reason(slot: ClaimSlot) -> Optional[str]:
     """None = run another enrichment attempt; otherwise why the loop must end."""
     verdict = Verdict(slot["verdict"])

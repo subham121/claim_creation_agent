@@ -43,6 +43,7 @@ def missing_required(g: GoldenClaim) -> list[str]:
     return [f for f in config.REQUIRED_FIELDS[g.lob] if g.value(f) in (None, "", [])]
 
 
+@log_step(kind="check")
 def check_required(g: GoldenClaim) -> CheckResult:
     missing = missing_required(g)
     if not missing:
@@ -72,6 +73,7 @@ def _quality(g: GoldenClaim) -> list[tuple[str, Hint | None]]:
     return issues
 
 
+@log_step(kind="check")
 def check_quality(g: GoldenClaim) -> CheckResult:
     issues = _quality(g)
     if not issues:
@@ -99,6 +101,7 @@ def policy_check(g: GoldenClaim, policy: dict | None) -> list[str]:
     return issues
 
 
+@log_step(kind="check")
 def check_policy(g: GoldenClaim, api: PolicyAPI) -> CheckResult:
     if PolicyVerificationRequest.missing_inputs(g):
         return CheckResult(check="POLICY_VERIFICATION", status="SKIPPED", code="MISSING_INPUT",
@@ -113,6 +116,7 @@ def check_policy(g: GoldenClaim, api: PolicyAPI) -> CheckResult:
                        response=PolicyVerificationResponse.model_validate(raw).model_dump() if raw else None)
 
 
+@log_step(kind="check")
 def check_duplicate(g: GoldenClaim, api: ClaimsSearchAPI) -> CheckResult:
     if DuplicateSearchRequest.missing_inputs(g):
         return CheckResult(check="DUPLICATE_SEARCH", status="SKIPPED", code="MISSING_INPUT",
@@ -128,6 +132,7 @@ def check_duplicate(g: GoldenClaim, api: ClaimsSearchAPI) -> CheckResult:
                        request=req.model_dump(), response=res.model_dump())
 
 
+@log_step(kind="check")
 def check_conflicts(g: GoldenClaim) -> CheckResult:
     if not g.conflicts:
         return CheckResult(check="CONFLICTS", status="PASS")
@@ -136,6 +141,7 @@ def check_conflicts(g: GoldenClaim) -> CheckResult:
                        hints=[_hint("CONFLICT", c.field, g, c.note, retryable=False) for c in g.conflicts])
 
 
+@log_step(kind="check")
 def check_stp(g: GoldenClaim) -> CheckResult:
     stp = stp_gate.evaluate(g)
     if stp.passed:

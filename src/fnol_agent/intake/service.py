@@ -12,7 +12,7 @@ import socket
 from datetime import timedelta
 from typing import Any, Optional
 
-from ..observability import bind, get_logger
+from ..observability import bind, get_logger, observe_event
 from . import prechecks
 from .models import IntakeRequest, RequestRecord, RequestStatus, utcnow
 from .queue import RequestQueue
@@ -38,9 +38,10 @@ def status_for(outcome) -> tuple[RequestStatus, str, str]:
 
 
 class IntakeService:
-    def __init__(self, queue: RequestQueue, orchestrator, worker_id: Optional[str] = None):
+    def __init__(self, queue: RequestQueue, orchestrator, worker_id: Optional[str] = None, auditor=None):
         self.queue = queue
         self.orch = orchestrator
+        self.auditor = auditor or getattr(orchestrator, "auditor", None)
         self.worker_id = worker_id or f"{socket.gethostname()}-{id(self) % 10000}"
 
     # ---- intake --------------------------------------------------------------
@@ -60,7 +61,8 @@ class IntakeService:
             self.queue.add(rec)
         except KeyError:                                  # lost a race with the same transaction id
             return self.queue.get(req.transaction_id), False
-        log.info(f"REQUEST {rec.transaction_id} queued for case {rec.case_id}")
+        with bind(transaction_id=rec.transaction_id, case_id=rec.case_id):
+            self._event(rec, "READY", f"queued for case {rec.case_id}", payload=rec.request)
         return rec, True
 
     # ---- worker --------------------------------------------------------------
@@ -70,6 +72,8 @@ class IntakeService:
         if rec is None:
             return None
         with bind(transaction_id=rec.transaction_id, case_id=rec.case_id):
+            self._event(rec, "IN_PROGRESS", f"picked by {self.worker_id} (attempt {rec.attempts}, "
+                                            f"waited {self._waited(rec)} s)", waited_s=self._waited(rec))
             decision = prechecks.run(rec, queue=self.queue, claims=self.orch.claims,
                                      load_docs=self.orch.source.load_case)
             if decision is not None:
@@ -80,14 +84,18 @@ class IntakeService:
                 else:
                     rec.duplicate_of = decision.duplicate_of
                     rec.move(decision.status, decision.reason, decision.code)
-                log.info(f"REQUEST {rec.transaction_id} pre-check {decision.code}: {decision.reason}")
+                self._event(rec, rec.status.value, f"pre-check {decision.code}: {decision.reason}",
+                            reason_code=decision.code, duplicate_of=decision.duplicate_of,
+                            status="ok" if decision.status is None else "rejected")
                 return self.queue.save(rec)
             try:
-                outcome = self.orch.run_case(rec.request.get("case_ref") or rec.case_id,
+                outcome = self.orch.run_case(rec.request.get("case_ref") or rec.case_id,  # logged + audited run
                                              transaction_id=rec.transaction_id,
                                              received_at=rec.request.get("submitted_at"))
             except Exception as e:                        # unexpected: retry a few times, then fail
                 log.exception(f"REQUEST {rec.transaction_id} processing error")
+                self._event(rec, "PROCESSING_ERROR", f"processing error on attempt {rec.attempts}: {e}",
+                            status="error", reason_code="PROCESSING_ERROR")
                 if rec.attempts < MAX_ATTEMPTS:
                     rec.move(RequestStatus.READY, f"processing error, will retry: {e}", "PROCESSING_ERROR")
                 else:
@@ -114,8 +122,21 @@ class IntakeService:
                                   "draft_id": c.draft_id, "verdict": c.verdict} for c in outcome.claims]}
         rec.lease_until = None
         rec.move(status, reason, code)
-        log.info(f"REQUEST {rec.transaction_id} -> {status.value}")
+        self._event(rec, status.value, reason, reason_code=code, run_id=rec.run_id, result=rec.result)
         return self.queue.save(rec)
+
+    # ---- visibility ----------------------------------------------------------
+    @staticmethod
+    def _waited(rec: RequestRecord) -> float:
+        from datetime import datetime
+        return round((utcnow() - datetime.fromisoformat(rec.enqueued_at)).total_seconds(), 1)
+
+    def _event(self, rec: RequestRecord, name: str, message: str, status: str = "ok", **fields) -> None:
+        """Request lifecycle: a log line and an audit event (type 'request', partition = case id)."""
+        observe_event("request", name, f"REQUEST {rec.transaction_id} {name}: {message}",
+                      level=logging.ERROR if status == "error" else logging.INFO, auditor=self.auditor,
+                      status=status, case_id=rec.case_id, transaction_id=rec.transaction_id,
+                      worker_id=self.worker_id, attempt=rec.attempts, **fields)
 
     def on_case_outcome(self, outcome) -> Optional[RequestRecord]:
         """A CSR resumed the case: update the request that is waiting on it."""

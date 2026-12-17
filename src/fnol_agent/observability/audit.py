@@ -152,6 +152,21 @@ def current_span() -> Optional[Span]:
     return _span.get()
 
 
+def audit_event(kind: str, name: str, *, auditor: Optional["Auditor"] = None, status: str = "ok",
+                **fields: Any) -> None:
+    """Record a business event (a routing decision, a loop-guard stop, a breaker change, a request status) with
+    the active auditor, or the one given. Outside a run it is written at once under fields['case_id']."""
+    a = auditor or _active.get()
+    if a is None:
+        return
+    try:
+        if "payload" in fields:
+            fields["payload"] = a.policy.clean(fields["payload"])
+        a.record(kind, name, duration_ms=fields.pop("duration_ms", 0.0), status=status, **fields)
+    except Exception as e:                                       # audit must never stop the workflow
+        log.warning("audit event %s/%s not recorded: %s", kind, name, e)
+
+
 def note_retry(operation: str, attempt: int, reason: str = "") -> None:
     """Record that `operation` is retrying (attempt >= 2). A no-op when no auditor is active."""
     a = _active.get()
@@ -469,6 +484,9 @@ def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
     endpoints: dict[str, dict[str, Any]] = {}
     tools: dict[str, dict[str, Any]] = {}
     retries = 0
+    decisions: list[str] = []
+    loop: dict[str, list[dict[str, Any]]] = {}
+    breaker_events: list[dict[str, Any]] = []
     for e in events:
         t = e["type"]
         if t == "node":
@@ -503,7 +521,15 @@ def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
             x["total_ms"] = round(x["total_ms"] + e["duration_ms"], 2)
         elif t == "retry":
             retries += 1
+        elif t == "decision":
+            decisions.append(f"{e['name']}" + (f" [{e['claim_key']}]" if e.get("claim_key") else ""))
+        elif t == "loop_guard":
+            loop.setdefault(e.get("claim_key") or "?", []).append(
+                {"iteration": e.get("iteration"), "decision": e["name"], "reason": e.get("reason")})
+        elif t == "circuit_breaker":
+            breaker_events.append({"api": e.get("api"), "event": e["name"], "failures": e.get("failures")})
     tokens = {k: sum(m[k] for m in models.values()) for k in ("input_tokens", "output_tokens", "total_tokens")}
     return {"agents": agents, "llm": {"by_model": models, **tokens}, "api": endpoints, "tools": tools,
             "retries": {"noted": retries, "repeated_api_calls": sum(x["retries"] for x in endpoints.values())},
-            "path": [e["name"] for e in events if e["type"] == "node"]}
+            "path": [e["name"] for e in events if e["type"] == "node"],
+            "decisions": decisions, "loop": loop, "circuit_breakers": breaker_events}

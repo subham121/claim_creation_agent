@@ -79,9 +79,11 @@ class Orchestrator:
         self.graph = build_orchestration_graph(source, clients, checkpointer or InMemorySaver(), tie_breaker,
                                                self.claims, self.auditor)
 
-    def _invoke(self, entry: str, case_id: str, payload: Any) -> CaseOutcome:
+    def _invoke(self, entry: str, case_id: str, payload: Any, **context: Any) -> CaseOutcome:
         """One graph invocation inside a logged run and an audited run (same run_id)."""
-        with run_context(entry=entry, case_id=case_id) as run_id, self.auditor.run(case_id, entry, run_id=run_id):
+        context = {k: v for k, v in context.items() if v}
+        with run_context(entry=entry, case_id=case_id, **context) as run_id, \
+                self.auditor.run(case_id, entry, run_id=run_id, **context):
             out = self._outcome(self.graph.invoke(payload, self._cfg(case_id)))
             out.run_id = run_id
             get_logger().info(f"OUTCOME {out.status}: " + ", ".join(f"{c.claim_key}={c.status}" for c in out.claims))
@@ -120,8 +122,9 @@ class Orchestrator:
         case_id = self.resolve_case_id(case_ref)
         request = {"transaction_id": transaction_id, "case_id": case_id, "case_ref": case_ref,
                    "received_at": received_at}
-        return self._invoke("run_case", case_id, {"case_ref": case_ref, "case_id": case_id, "request": request,
-                                                  "history": []})
+        return self._invoke("run_case", case_id, transaction_id=transaction_id,
+                            payload={"case_ref": case_ref, "case_id": case_id, "request": request,
+                                     "history": []})
 
     def state(self, case_id: str) -> Optional[CaseOutcome]:
         """Current checkpointed state of a case, or None if it was never run."""

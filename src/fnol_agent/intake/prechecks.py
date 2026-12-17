@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
 
 from .. import config
+from ..observability import log_step
 from .models import ACTIVE_OR_DONE, RequestRecord, RequestStatus, utcnow
 
 MAX_DEFERRALS = 5
@@ -33,6 +34,7 @@ class Decision:
     duplicate_of: Optional[str] = None
 
 
+@log_step(kind="check", name="precheck.stale")
 def stale(rec: RequestRecord, **_) -> Optional[Decision]:
     submitted = datetime.fromisoformat(rec.request["submitted_at"])
     if utcnow() - submitted > timedelta(hours=config.REQUEST_MAX_AGE_HOURS):
@@ -41,6 +43,7 @@ def stale(rec: RequestRecord, **_) -> Optional[Decision]:
     return None
 
 
+@log_step(kind="check", name="precheck.duplicate_case")
 def duplicate_case(rec: RequestRecord, queue, **_) -> Optional[Decision]:
     for other in queue.by_case(rec.case_id):
         if other.transaction_id != rec.transaction_id and other.status in ACTIVE_OR_DONE:
@@ -50,6 +53,7 @@ def duplicate_case(rec: RequestRecord, queue, **_) -> Optional[Decision]:
     return None
 
 
+@log_step(kind="check", name="precheck.already_processed")
 def already_processed(rec: RequestRecord, claims, **_) -> Optional[Decision]:
     latest: dict[str, dict] = {}
     for r in claims.for_case(rec.case_id):
@@ -62,6 +66,7 @@ def already_processed(rec: RequestRecord, claims, **_) -> Optional[Decision]:
     return None
 
 
+@log_step(kind="check", name="precheck.input_available")
 def input_available(rec: RequestRecord, claims, load_docs, **_) -> Optional[Decision]:
     if claims.for_case(rec.case_id):
         return None                                        # reconciled JSON exists: documents not needed
