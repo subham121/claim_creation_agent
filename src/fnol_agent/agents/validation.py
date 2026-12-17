@@ -14,14 +14,17 @@ from ..integrations.guidewire_mapper import to_guidewire
 from ..models import GoldenClaim, ValidationResult, Verdict
 from ..normalize import is_future
 from . import stp_gate
+from ..observability import log_step
 
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")      # 17 chars, no I/O/Q
 
 
+@log_step(kind="helper")
 def missing_required(g: GoldenClaim) -> list[str]:
     return [f for f in config.REQUIRED_FIELDS[g.lob] if g.value(f) in (None, "", [])]
 
 
+@log_step(kind="helper")
 def data_quality(g: GoldenClaim) -> list[str]:
     issues = []
     dol = g.value("date_of_loss")
@@ -35,6 +38,7 @@ def data_quality(g: GoldenClaim) -> list[str]:
     return issues
 
 
+@log_step(kind="helper")
 def policy_check(g: GoldenClaim, policy: dict | None) -> list[str]:
     pn, dol = g.value("policy_number"), g.value("date_of_loss")
     if policy is None:
@@ -49,6 +53,7 @@ def policy_check(g: GoldenClaim, policy: dict | None) -> list[str]:
     return issues
 
 
+@log_step(kind="helper")
 def validate(g: GoldenClaim, policy_client: PolicyClient, claims_client: ClaimsSearchClient) -> ValidationResult:
     """Business rules only (no STP, no side effects). Hard stops first, then conflicts, then completeness."""
     pn, dol = g.value("policy_number"), g.value("date_of_loss")

@@ -11,6 +11,8 @@ Endpoints
     POST /cases/reconciled             run from an already reconciled golden claim (skips reconciliation)
     GET  /cases/{case_id}/claims       every stored version of the case's reconciled JSON, with status
     GET  /claims/{claim_key}           latest reconciled JSON of one claim (case_id-LOB), with status
+    GET  /cases/{case_id}/audit        audit events of a case (?run_id=..&type=node&type=llm_call...)
+    GET  /cases/{case_id}/audit/runs   one summary per run: time per agent, tokens, API calls, retries
     POST /fnol-express/callback        CSR resubmit / close from FNOL Express (resumes the paused case)
     POST /admin/config/reload          re-read the business rules from Cosmos DB
 
@@ -24,15 +26,15 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Any, Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from . import config
 from .models import GoldenClaim
 from .orchestrator import Orchestrator, UnknownClaim, build_orchestrator
+from .observability import configure_logging
 from .settings import Settings
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("fnol_agent.api")
 
 
@@ -46,6 +48,7 @@ class CsrCallback(BaseModel):
 
 def create_app(orchestrator: Orchestrator | None = None, settings: Settings | None = None) -> FastAPI:
     state: dict[str, Any] = {"settings": settings or Settings(), "orch": orchestrator}
+    configure_logging(state["settings"].log_level, state["settings"].log_format)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -63,7 +66,7 @@ def create_app(orchestrator: Orchestrator | None = None, settings: Settings | No
     def health():
         s: Settings = state["settings"]
         return {"status": "ok", "input_source": s.input_source, "checkpointer": s.checkpointer,
-                "claim_store": s.claim_store,
+                "claim_store": s.claim_store, "audit_sink": s.audit_sink,
                 "config_source": config.ACTIVE_SOURCE, "llm": s.llm,
                 "llm_model": s.openai.reasoning_model or None, "integrations": s.integrations}
 
@@ -88,6 +91,14 @@ def create_app(orchestrator: Orchestrator | None = None, settings: Settings | No
         if rec is None:
             raise HTTPException(404, f"no reconciled claim stored for {claim_key}")
         return rec
+
+    @app.get("/cases/{case_id}/audit")
+    def case_audit(case_id: str, run_id: Optional[str] = None, type: Optional[list[str]] = Query(None)):
+        return orch().audit(case_id, run_id, type)
+
+    @app.get("/cases/{case_id}/audit/runs")
+    def case_audit_runs(case_id: str):
+        return orch().audit(case_id, types=["run"])
 
     @app.post("/cases/reconciled")
     def run_reconciled(golden: GoldenClaim):

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from .. import config
 from ..models import GoldenClaim, StpResult
+from ..observability import log_step
 
 
+@log_step(kind="helper")
 def evaluate(g: GoldenClaim) -> StpResult:
     req = config.REQUIRED_FIELDS[g.lob]
     failed: list[str] = []

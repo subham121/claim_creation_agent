@@ -23,7 +23,7 @@ Locally (offline: sample folders, in-process dummy services, no LLM):
 uv venv --python 3.11 .venv
 uv pip install --prerelease=if-necessary-or-explicit -e ".[dev]"    # or: pip install -U pip && pip install -e ".[dev]"
 python -m fnol_agent demo          # all 6 sample emails + simulated CSR actions
-python -m pytest -q                # 41 tests
+python -m pytest -q                # 51 tests
 python -m fnol_agent run samples/case_03_auto_conflict --db cp.db
 python -m fnol_agent resume EM-1003-AUTO date_of_loss=2026-12-02 --db cp.db   # CSR resubmit, new process
 uvicorn fnol_agent.api:app --port 8000                                          # the App Service API
@@ -38,6 +38,8 @@ and [`.env.example`](.env.example). The modes are switched by environment settin
 | `FNOL_CHECKPOINTER` | `cosmos` | `memory` (`sqlite` in the CLI with `--db`) | where paused workflows are kept |
 | `FNOL_CONFIG_SOURCE` | `cosmos` | `defaults` | business rules: Cosmos document over the defaults in `config.py` |
 | `FNOL_CLAIM_STORE` | `cosmos` | `memory` | where every version of the reconciled JSON is stored, with its status |
+| `FNOL_AUDIT_SINK` | `cosmos` | `memory` | where audit events go (agent timing, tokens, API calls, retries) |
+| `FNOL_LOG_FORMAT` | `json` | `json` | `json` lines for App Service / Log Analytics, or `text` for a terminal |
 | `FNOL_LLM` | `azure` | `off` | Azure OpenAI reasoning through `langchain-azure-ai`, or rules only |
 | `FNOL_INTEGRATIONS` | `placeholder` | `mock` | third-party APIs: not-yet-built placeholders, or the dummy services |
 
@@ -51,8 +53,47 @@ and [`.env.example`](.env.example). The modes are switched by environment settin
 | POST | `/cases/reconciled` | run from an already reconciled golden claim |
 | GET | `/cases/{case_id}/claims` | every stored version of the case's reconciled JSON |
 | GET | `/claims/{claim_key}` | latest reconciled JSON of one claim, with status, verdict, claim number or draft |
+| GET | `/cases/{case_id}/audit` | audit events of a case; filter with `?run_id=` and `?type=node&type=llm_call` |
+| GET | `/cases/{case_id}/audit/runs` | one record per run with its summary (time per agent, tokens, API calls, retries) |
 | POST | `/fnol-express/callback` | CSR `resubmit` (with `overrides`) or `close`; unknown or not-waiting claims get 409 |
 | POST | `/admin/config/reload` | re-read the business rules from Cosmos DB |
+
+### Logging and audit (`observability/`)
+
+Two generic helper modules, usable by any LangGraph workflow:
+
+**`observability/logger.py`: how the graph ran.** Every line carries `run_id`, `case_id`, `node` and
+`step`, so one run can be pulled out of the logs with a single filter. For each run it logs:
+
+```
+RUN START run_case
+NODE START #5 validation_agent
+STATE claims.AUTO.status: NEW -> VALIDATION_FAILED          # each state change, before -> after
+STEP END helper missing_required ok in 0.1 ms               # tools / helpers (@log_step; helpers at DEBUG)
+NODE END #5 validation_agent ok in 24.6 ms
+ROUTE orchestrator -> enrichment_agent | MISSING_REQUIRED [insured_phone], retry 1/3
+NODE END #9 wait_for_csr interrupted in 0.1 ms              # paused for a CSR
+RUN END run_case ok in 44 ms: receive > orchestrator > reconciliation_agent > ...
+OUTCOME WAITING_FOR_CSR: EM-1002-AUTO=CLAIM_CREATED, EM-1002-GL=AWAITING_CSR
+```
+
+**`observability/audit.py`: what each agent did and what it cost.** One event per unit of work, linked
+by `run_id` and a parent/child tree, stored in the Cosmos DB container `audit_events` (partition key
+`/case_id`):
+
+| Event | What it records |
+|---|---|
+| `run` | entry point (run_case, csr_resubmit...), duration, outcome, and a summary: time per agent, tokens per model, calls / errors / latency / retries per API, the node path |
+| `node` | one agent run: processing time, input (the claim it worked on), output (the state change), status |
+| `tool` | one client call (`policy.get`, `guidewire.create_claim`...): arguments, result, error, latency |
+| `api_call` | one HTTP request: method, URL, status code, latency, masked headers, request and response bodies, retry count |
+| `llm_call` | one model call: model, latency, prompt and output, input / output / total tokens, retries |
+| `retry` | a retry an operation made (attempt number and reason) |
+
+Events are buffered per run and written in one batch when the run ends or pauses. A Cosmos DB outage is
+logged and never stops a claim. Request and response bodies, prompts and state can hold personal data:
+set `FNOL_AUDIT_CAPTURE_PAYLOADS=false` to keep only timings, tokens and statuses, and
+`FNOL_AUDIT_TTL_DAYS` to expire old events. Secret-looking keys and headers are always masked.
 
 ### Reconciled JSON in Cosmos DB
 
@@ -102,6 +143,8 @@ src/fnol_agent/
   config.py                 business rules (defaults) + overrides from the Cosmos DB rules document
   azure_cosmos.py           Cosmos DB: extraction JSON source, rules document, reconciled claims, checkpointer
   claim_store.py            reconciled JSON versions + status (Cosmos, in-memory or off)
+  observability/logger.py   structured run / node / state / route / helper logs with run context
+  observability/audit.py    audit events (runs, agents, tools, HTTP, LLM tokens, retries) + run summary
   api.py                    FastAPI app for Azure App Service
   models.py                 input document, golden claim, verdicts
   ingest.py                 integration app: load, schema check, assemble, dedupe          (WBS 2)

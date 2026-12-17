@@ -35,6 +35,7 @@ from ..claim_store import ClaimStore, NullClaimStore, SafeClaimStore
 from ..ingest import InputRejected, InputSource, assemble_case, validate_documents
 from ..integrations.clients import Clients, UpstreamError
 from ..llm import NoopReasoner, Reasoner
+from ..observability import Auditor, observe_node
 from ..models import RETRYABLE, Candidate, ExtractionDocument, GoldenClaim, GoldenField, Verdict
 
 # claim-slot statuses
@@ -68,9 +69,30 @@ class CaseState(TypedDict, total=False):
 
 
 def build_orchestration_graph(source: InputSource, clients: Clients, checkpointer=None,
-                              tie_breaker: Reasoner | None = None, claim_store: ClaimStore | None = None):
+                              tie_breaker: Reasoner | None = None, claim_store: ClaimStore | None = None,
+                              auditor: Auditor | None = None):
     reasoner: Reasoner = tie_breaker or NoopReasoner()
     store = SafeClaimStore(claim_store or NullClaimStore())
+
+    # ---- what the logger / auditor record as a node's input (the full state holds every document)
+    def case_view(state: CaseState) -> dict:
+        return {"case_ref": state.get("case_ref"), "case_id": state.get("case_id"),
+                "business_process": state.get("business_process"), "reconciled": state.get("reconciled"),
+                "documents": len(state.get("documents") or []),
+                "claims": {lob: s.get("status") for lob, s in (state.get("claims") or {}).items()}}
+
+    def claim_view(state: CaseState) -> dict:
+        lob = state.get("active")
+        return {"active": lob, "claim": (state.get("claims") or {}).get(lob)} if lob else case_view(state)
+
+    def claim_key_of(state: CaseState) -> Optional[str]:
+        slot = (state.get("claims") or {}).get(state.get("active") or "")
+        return slot.get("claim_key") if slot else None
+
+    def observed(name: str, fn, kind: str):
+        view = claim_view if kind == "agent" else case_view
+        return observe_node(name, fn, auditor, kind=kind, input_view=view,
+                            claim_key_of=claim_key_of if kind == "agent" else None)
 
     def persisted(fn):
         """After an agent updates claim slots, store each slot's reconciled JSON version and status."""
@@ -256,13 +278,13 @@ def build_orchestration_graph(source: InputSource, clients: Clients, checkpointe
     spokes = {"reconciliation_agent": reconciliation_agent, "validation_agent": validation_agent,
               "enrichment_agent": enrichment_agent, "fnol_express_agent": fnol_express_agent,
               "wait_for_csr": wait_for_csr}
-    g.add_node("receive", receive)
-    g.add_node("orchestrator", orchestrator)
+    g.add_node("receive", observed("receive", receive, "node"))
+    g.add_node("orchestrator", observed("orchestrator", orchestrator, "router"))
     for name, fn in spokes.items():
-        g.add_node(name, persisted(fn))
+        g.add_node(name, observed(name, persisted(fn), "agent"))
         g.add_edge(name, "orchestrator")              # every agent reports back to the hub
-    g.add_node("route_out", route_out)
-    g.add_node("finish", finish)
+    g.add_node("route_out", observed("route_out", route_out, "node"))
+    g.add_node("finish", observed("finish", finish, "node"))
     g.add_edge(START, "receive")
     g.add_edge("receive", "orchestrator")
     g.add_conditional_edges("orchestrator", lambda s: s["next"], [*spokes, "route_out", "finish"])

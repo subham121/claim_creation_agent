@@ -16,6 +16,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from .claim_store import ClaimStore, InMemoryClaimStore, NullClaimStore
+from .observability import Auditor, InMemoryAuditSink, NullAuditSink, PayloadPolicy, get_logger, run_context
 from .graphs.orchestration import build_orchestration_graph
 from .ingest import FolderSource, InputSource
 from .integrations.clients import Clients, build_clients
@@ -57,15 +58,34 @@ class CaseOutcome:
     claims: list[ClaimOutcome]
     waiting_for_csr: bool
     history: list[str] = field(default_factory=list)
+    run_id: Optional[str] = None
 
 
 class Orchestrator:
     def __init__(self, source: InputSource, clients: Clients | None = None, checkpointer=None,
-                 tie_breaker: Reasoner | None = None, claim_store: ClaimStore | None = None):
+                 tie_breaker: Reasoner | None = None, claim_store: ClaimStore | None = None,
+                 auditor: Auditor | None = None):
         self.source = source
         self.claims = claim_store if claim_store is not None else InMemoryClaimStore()
-        self.graph = build_orchestration_graph(source, clients or build_clients("mock"),
-                                               checkpointer or InMemorySaver(), tie_breaker, self.claims)
+        self.auditor = auditor or Auditor(InMemoryAuditSink())
+        if hasattr(tie_breaker, "add_callbacks"):                  # model calls -> llm_call audit events
+            tie_breaker.add_callbacks(self.auditor.callback_handler())
+        clients = (clients or build_clients("mock")).audited(self.auditor)
+        self.graph = build_orchestration_graph(source, clients, checkpointer or InMemorySaver(), tie_breaker,
+                                               self.claims, self.auditor)
+
+    def _invoke(self, entry: str, case_id: str, payload: Any) -> CaseOutcome:
+        """One graph invocation inside a logged run and an audited run (same run_id)."""
+        with run_context(entry=entry, case_id=case_id) as run_id, self.auditor.run(case_id, entry, run_id=run_id):
+            out = self._outcome(self.graph.invoke(payload, self._cfg(case_id)))
+            out.run_id = run_id
+            get_logger().info(f"OUTCOME {out.status}: " + ", ".join(f"{c.claim_key}={c.status}" for c in out.claims))
+            self.auditor.annotate_run(outcome=out.status,
+                                      claims={c.claim_key: c.status for c in out.claims})
+            return out
+
+    def audit(self, case_id: str, run_id: Optional[str] = None, types: Optional[list[str]] = None) -> list[dict]:
+        return self.auditor.sink.query(case_id, run_id, types)
 
     @staticmethod
     def _cfg(case_id: str) -> dict:
@@ -88,8 +108,7 @@ class Orchestrator:
             case_id = self.source.load_case(case_ref)[0]["case_id"]
         except (LookupError, KeyError, OSError):
             case_id = str(case_ref)
-        return self._outcome(self.graph.invoke({"case_ref": case_ref, "case_id": case_id, "history": []},
-                                               self._cfg(case_id)))
+        return self._invoke("run_case", case_id, {"case_ref": case_ref, "case_id": case_id, "history": []})
 
     def state(self, case_id: str) -> Optional[CaseOutcome]:
         """Current checkpointed state of a case, or None if it was never run."""
@@ -113,18 +132,18 @@ class Orchestrator:
                 "status": "NEW", "retries": 0}
         state = {"case_ref": golden.case_id, "case_id": golden.case_id, "reconciled": True,
                  "claims": {golden.lob: slot}, "history": []}
-        return self._outcome(self.graph.invoke(state, self._cfg(golden.case_id)))
+        return self._invoke("run_reconciled", golden.case_id, state)
 
     def csr_resubmit(self, claim_key: str, overrides: dict, csr_user: str = "csr") -> CaseOutcome:
         """FNOL Express callback: CSR corrected the draft and resubmitted it."""
         case_id = self._require_waiting(claim_key)
         event = {"claim_key": claim_key, "action": "resubmit", "overrides": overrides, "csr_user": csr_user}
-        return self._outcome(self.graph.invoke(Command(resume=event), self._cfg(case_id)))
+        return self._invoke("csr_resubmit", case_id, Command(resume=event))
 
     def csr_close(self, claim_key: str, reason: str) -> CaseOutcome:
         case_id = self._require_waiting(claim_key)
         event = {"claim_key": claim_key, "action": "close", "reason": reason}
-        return self._outcome(self.graph.invoke(Command(resume=event), self._cfg(case_id)))
+        return self._invoke("csr_close", case_id, Command(resume=event))
 
 
 def default_orchestrator(samples_root: str | Path, checkpoint_db: str | Path | None = None,
@@ -142,7 +161,7 @@ def build_orchestrator(s: Settings | None = None) -> Orchestrator:
         raise RuntimeError("invalid configuration: " + "; ".join(problems))
 
     client = None
-    if "cosmos" in (s.input_source, s.checkpointer, s.config_source):
+    if "cosmos" in (s.input_source, s.checkpointer, s.config_source, s.claim_store, s.audit_sink):
         from .azure_cosmos import cosmos_client
         client = cosmos_client(s.cosmos)
 
@@ -172,4 +191,13 @@ def build_orchestrator(s: Settings | None = None) -> Orchestrator:
     else:
         store = NullClaimStore()
 
-    return Orchestrator(source, build_clients(s.integrations), cp, build_reasoner(s.llm, s.openai), store)
+    policy = PayloadPolicy(capture_payloads=s.audit_capture_payloads, max_chars=s.audit_max_payload_chars)
+    if s.audit_sink == "cosmos":
+        from .azure_cosmos import CosmosAuditSink
+        sink = CosmosAuditSink.from_settings(s.cosmos, client)
+    else:
+        sink = InMemoryAuditSink() if s.audit_sink == "memory" else NullAuditSink()
+    auditor = Auditor(sink, policy, ttl_seconds=s.audit_ttl_days * 86400 or None)
+
+    return Orchestrator(source, build_clients(s.integrations), cp, build_reasoner(s.llm, s.openai), store,
+                        auditor)

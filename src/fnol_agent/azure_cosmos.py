@@ -6,6 +6,8 @@ Containers (database `fnol` by default):
     extraction_documents  partition key /case_id   one item per GenAI/ACU extraction JSON (id = document_id)
     app_config            partition key /id        one item {"id": "fnol-business-rules", "rules": {...}}
     reconciled_claims     partition key /case_id   one item per golden-claim version (see claim_store.py)
+    audit_events          partition key /case_id   one item per run / node / tool / API / LLM event
+                                                   (see observability/audit.py); optional default TTL
     checkpoints           (managed by langchain-azure-cosmosdb's CosmosDBSaverSync)
 
 `tools/seed_cosmos.py` creates the containers and loads the samples and the default rules.
@@ -115,6 +117,42 @@ class CosmosClaimStore:
             query="SELECT * FROM c WHERE c.case_id = @c",
             parameters=[{"name": "@c", "value": case_id}], partition_key=case_id)
         return sorted((_strip_system(i) for i in items), key=lambda r: (r["claim_key"], r["version"]))
+
+
+class CosmosAuditSink:
+    """Audit events (observability/audit.py) in their own container, queryable by case and run."""
+
+    def __init__(self, container):
+        self.container = container
+
+    @classmethod
+    def from_settings(cls, s: CosmosSettings, client=None) -> "CosmosAuditSink":
+        client = client or cosmos_client(s)
+        return cls(client.get_database_client(s.database).get_container_client(s.audit_container))
+
+    def write(self, events: list[dict[str, Any]]) -> None:
+        failed = 0
+        for e in events:
+            try:
+                self.container.upsert_item(e)
+            except Exception as ex:                       # keep writing the rest of the batch
+                failed += 1
+                last = ex
+        if failed:
+            raise RuntimeError(f"{failed}/{len(events)} audit events not written: {last}")
+
+    def query(self, case_id: str, run_id: Optional[str] = None,
+              types: Optional[list[str]] = None) -> list[dict[str, Any]]:
+        q, params = "SELECT * FROM c WHERE c.case_id = @c", [{"name": "@c", "value": case_id}]
+        if run_id:
+            q += " AND c.run_id = @r"
+            params.append({"name": "@r", "value": run_id})
+        if types:
+            q += " AND ARRAY_CONTAINS(@t, c.type)"
+            params.append({"name": "@t", "value": list(types)})
+        items = self.container.query_items(query=q, parameters=params, partition_key=case_id)
+        return sorted((_strip_system(i) for i in items),
+                      key=lambda e: (e.get("started_at") or "", e.get("seq") or 0))
 
 
 def _strip_system(item: dict[str, Any]) -> dict[str, Any]:

@@ -21,6 +21,7 @@ from typing import Optional, Protocol
 import httpx
 
 from .. import config
+from ..observability import note_retry
 
 
 class UpstreamError(Exception):
@@ -112,8 +113,10 @@ class GuidewireClient:
     def create_claim(self, idempotency_key: str, body: dict) -> dict:
         last_err = None
         for attempt in range(1, config.GW_MAX_RETRIES + 1):
-            if attempt > 1 and config.GW_RETRY_BACKOFF_S:
-                time.sleep(config.GW_RETRY_BACKOFF_S * (attempt - 1))
+            if attempt > 1:
+                note_retry("guidewire.create_claim", attempt, last_err or "")
+                if config.GW_RETRY_BACKOFF_S:
+                    time.sleep(config.GW_RETRY_BACKOFF_S * (attempt - 1))
             try:
                 r = self.http.post(config.ENDPOINTS.gw_claims, json=body,
                                    headers={"Idempotency-Key": idempotency_key})
@@ -152,11 +155,21 @@ class Clients:
     customer: CustomerDataAPI
     guidewire: ClaimCreationAPI
     fnol_express: FnolExpressAPI
+    http: Optional[httpx.Client] = None            # shared HTTP client, so the auditor can hook every request
 
     @classmethod
     def from_http(cls, http: httpx.Client) -> "Clients":
         return cls(PolicyClient(http), ClaimsSearchClient(http), CustomerDataClient(http),
-                   GuidewireClient(http), FnolExpressClient(http))
+                   GuidewireClient(http), FnolExpressClient(http), http)
+
+    def audited(self, auditor) -> "Clients":
+        """Same clients with every call recorded as a tool span (and every HTTP request as an api_call)."""
+        if self.http is not None:
+            auditor.instrument_httpx(self.http)
+        return Clients(auditor.instrument(self.policy, "policy"), auditor.instrument(self.claims, "claims_search"),
+                       auditor.instrument(self.customer, "customer_data"),
+                       auditor.instrument(self.guidewire, "guidewire"),
+                       auditor.instrument(self.fnol_express, "fnol_express"), self.http)
 
     @classmethod
     def placeholders(cls) -> "Clients":

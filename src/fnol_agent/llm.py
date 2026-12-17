@@ -154,6 +154,10 @@ class AzureOpenAIReasoner:
         self._llm = chat_model or build_chat_model(s)
         self._callbacks = [tracer] if tracer else []
 
+    def add_callbacks(self, *handlers) -> None:
+        """Extra LangChain callbacks on every model call (the auditor's token / latency handler)."""
+        self._callbacks.extend(h for h in handlers if h is not None)
+
     def _ask(self, schema: type[BaseModel], prompt: str):
         from langchain_core.messages import HumanMessage, SystemMessage
         return self._llm.with_structured_output(schema).invoke(

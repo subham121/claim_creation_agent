@@ -11,6 +11,7 @@ from typing import Iterable, Protocol
 from pydantic import ValidationError
 
 from .models import ExtractionDocument
+from .observability import log_step
 
 
 class InputSource(Protocol):
@@ -32,6 +33,7 @@ class InputRejected(Exception):
     pass
 
 
+@log_step(kind="helper")
 def validate_documents(raw_docs: Iterable[dict]) -> tuple[list[ExtractionDocument], list[str]]:
     """Schema check (WBS 2.2). Bad documents are rejected individually, not the whole case."""
     good, errors = [], []
@@ -43,6 +45,7 @@ def validate_documents(raw_docs: Iterable[dict]) -> tuple[list[ExtractionDocumen
     return good, errors
 
 
+@log_step(kind="helper")
 def assemble_case(docs: list[ExtractionDocument]) -> tuple[str, list[ExtractionDocument], list[str]]:
     """Group into one case and drop exact duplicates (WBS 2.3)."""
     if not docs:

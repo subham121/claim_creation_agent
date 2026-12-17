@@ -12,6 +12,8 @@ Modes let the same code run in Azure and on a laptop:
     FNOL_LLM            azure  | off              Azure OpenAI via Microsoft Foundry (langchain-azure-ai),
                                                   or deterministic fallbacks only
     FNOL_INTEGRATIONS   placeholder | mock        third-party APIs: not-yet-built placeholders, or local dummies
+    FNOL_AUDIT_SINK     cosmos | memory | off     where audit events (agent timing, tokens, API calls) are stored
+    FNOL_LOG_FORMAT     json | text               structured JSON lines (App Service) or readable text
 
 Secrets: prefer managed identity (no keys). COSMOSDB_KEY / OPENAI_API_KEY are optional fallbacks and
 should come from Key Vault references in App Service, never from source control.
@@ -36,6 +38,7 @@ class CosmosSettings:
     config_document_id: str = field(default_factory=lambda: _env("COSMOSDB_CONFIG_DOCUMENT_ID", "fnol-business-rules"))
     checkpoints_container: str = field(default_factory=lambda: _env("COSMOSDB_CHECKPOINTS_CONTAINER", "checkpoints"))
     claims_container: str = field(default_factory=lambda: _env("COSMOSDB_CLAIMS_CONTAINER", "reconciled_claims"))
+    audit_container: str = field(default_factory=lambda: _env("COSMOSDB_AUDIT_CONTAINER", "audit_events"))
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,12 @@ class Settings:
     integrations: str = field(default_factory=lambda: _env("FNOL_INTEGRATIONS", "mock"))
     samples_dir: str = field(default_factory=lambda: _env("FNOL_SAMPLES_DIR", "samples"))
     sqlite_path: str = field(default_factory=lambda: _env("FNOL_SQLITE_PATH", ".fnol_checkpoints.db"))
+    audit_sink: str = field(default_factory=lambda: _env("FNOL_AUDIT_SINK", "memory"))
+    audit_capture_payloads: bool = field(default_factory=lambda: _env("FNOL_AUDIT_CAPTURE_PAYLOADS", "true").lower() == "true")
+    audit_max_payload_chars: int = field(default_factory=lambda: int(_env("FNOL_AUDIT_MAX_PAYLOAD_CHARS", "20000")))
+    audit_ttl_days: int = field(default_factory=lambda: int(_env("FNOL_AUDIT_TTL_DAYS", "0")))       # 0 = keep
+    log_format: str = field(default_factory=lambda: _env("FNOL_LOG_FORMAT", "json"))
+    log_level: str = field(default_factory=lambda: _env("FNOL_LOG_LEVEL", "INFO"))
     cosmos: CosmosSettings = field(default_factory=CosmosSettings)
     openai: AzureOpenAISettings = field(default_factory=AzureOpenAISettings)
 
@@ -78,12 +87,13 @@ class Settings:
         problems = []
         allowed = {"input_source": {"cosmos", "folder"}, "checkpointer": {"cosmos", "sqlite", "memory"},
                    "config_source": {"cosmos", "defaults"}, "claim_store": {"cosmos", "memory", "off"},
-                   "llm": {"azure", "off"},
-                   "integrations": {"placeholder", "mock"}}
+                   "llm": {"azure", "off"}, "audit_sink": {"cosmos", "memory", "off"},
+                   "log_format": {"json", "text"}, "integrations": {"placeholder", "mock"}}
         for name, values in allowed.items():
             if getattr(self, name) not in values:
                 problems.append(f"FNOL_{name.upper()}={getattr(self, name)!r}; expected one of {sorted(values)}")
-        uses_cosmos = "cosmos" in (self.input_source, self.checkpointer, self.config_source, self.claim_store)
+        uses_cosmos = "cosmos" in (self.input_source, self.checkpointer, self.config_source, self.claim_store,
+                                   self.audit_sink)
         if uses_cosmos and not self.cosmos.endpoint:
             problems.append("COSMOSDB_ENDPOINT is required when any FNOL_* setting is 'cosmos'")
         if self.llm == "azure":
@@ -99,5 +109,5 @@ class Settings:
 def azure_profile() -> dict[str, str]:
     """The App Service settings for a full Azure deployment (documented in deploy/README.md)."""
     return {"FNOL_INPUT_SOURCE": "cosmos", "FNOL_CHECKPOINTER": "cosmos", "FNOL_CONFIG_SOURCE": "cosmos",
-            "FNOL_CLAIM_STORE": "cosmos",
+            "FNOL_CLAIM_STORE": "cosmos", "FNOL_AUDIT_SINK": "cosmos", "FNOL_LOG_FORMAT": "json",
             "FNOL_LLM": "azure", "FNOL_INTEGRATIONS": "placeholder"}

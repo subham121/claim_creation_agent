@@ -16,9 +16,11 @@ from .. import config
 from ..llm import NoopReasoner, Reasoner
 from ..models import Candidate, Conflict, ExtractionDocument, GoldenClaim, GoldenField
 from ..normalize import comparable, normalize
+from ..observability import log_step
 
 
 # ---------------- 1. business process ----------------
+@log_step(kind="helper")
 def decide_business_process(docs: list[ExtractionDocument]) -> tuple[str, list[str]]:
     """Weighted vote; anchor documents (ACORD claim/submission forms) count double."""
     score = defaultdict(float)
@@ -31,6 +33,7 @@ def decide_business_process(docs: list[ExtractionDocument]) -> tuple[str, list[s
 
 
 # ---------------- 2. LOB buckets ----------------
+@log_step(kind="helper")
 def bucket_by_lob(docs: list[ExtractionDocument]) -> tuple[dict[str, list[ExtractionDocument]], list[str]]:
     notes: list[str] = []
     anchors = {config.LOB_ANCHORS[d.classification.document_type]
@@ -90,6 +93,7 @@ def merge_field(field: str, cands: list[Candidate]) -> tuple[GoldenField, Confli
                        candidates=cands), None
 
 
+@log_step(kind="helper")
 def build_golden(case_id: str, lob: str, docs: list[ExtractionDocument],
                  tie_breaker: Reasoner | None = None) -> GoldenClaim:
     tie_breaker = tie_breaker or NoopReasoner()
@@ -118,6 +122,7 @@ def build_golden(case_id: str, lob: str, docs: list[ExtractionDocument],
     return golden
 
 
+@log_step(kind="helper")
 def reconcile(case_id: str, docs: list[ExtractionDocument],
               tie_breaker: Reasoner | None = None) -> tuple[list[GoldenClaim], list[str]]:
     reasoner = tie_breaker or NoopReasoner()

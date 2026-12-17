@@ -11,8 +11,10 @@ from .. import config
 from ..integrations.clients import CustomerDataClient
 from ..models import Candidate, Conflict, GoldenClaim, GoldenField
 from ..normalize import comparable, normalize
+from ..observability import log_step
 
 
+@log_step(kind="tool")
 def enrich(g: GoldenClaim, fields: list[str], customer: CustomerDataClient) -> tuple[GoldenClaim, bool, list[str]]:
     """Returns (new golden, changed?, notes)."""
     g = g.model_copy(deep=True)
