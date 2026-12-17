@@ -3,15 +3,22 @@
 **Input:** one extraction/classification JSON per email attachment (or per segment of an attachment), produced by GenAI/ACU. All files share one schema: [`schemas/extraction_document.schema.json`](schemas/extraction_document.schema.json).
 **Output:** for each email and line of business, either a claim created in Guidewire ClaimCenter (through the Kong middleware) or a draft in FNOL Express for a CSR, with the workflow paused until the CSR acts. Submissions are routed out.
 
+**Full design:** [docs/PIPELINE_DESIGN.md](docs/PIPELINE_DESIGN.md) (intake queue, state, reconciliation strategy, validation contracts, Kong interface, enrichment loop and circuit breakers, LLM / Azure AI Language suggestions).
+
+**Intake:** `POST /requests` (transaction id + case id) is schema-checked and queued `READY` in the Cosmos `request_queue` container. Workers take requests FIFO with an ETag lease, run pre-checks (stale, duplicate case, already processed, no input, documents pending) and hand the case to the orchestrator. Request statuses: READY, IN_PROGRESS, WAITING, CLAIM_CREATED, PARTIALLY_CREATED, CLAIM_FAILED, REJECTED, DUPLICATE.
+
 **Pattern:** hub and spoke. The orchestration agent receives every request, and every agent reports back to it. Only the orchestrator decides what runs next:
 
 | # | Orchestrator sees | Routes to |
 |---|---|---|
-| 1 | A collection of JSONs, not reconciled | Reconciliation agent → one golden JSON per LOB |
-| 2 | A reconciled JSON (new, enriched or CSR-resubmitted) | Validation agent. **On PASS it calls the middleware itself** and gets a claim number |
-| 3 | Validation failed and is retryable (missing minimum fields, low confidence), retries < 3 | Enrichment agent → back to 2 |
-| 4 | Failed and not retryable (conflict, invalid policy, duplicate, injury triage), 3 retries used, or no progress | FNOL Express agent |
-| 5 | A claim waiting on a CSR | `wait_for_csr` (LangGraph interrupt). The CSR's resubmit resumes at 2 |
+| 1 | Reconciled JSON already in the `reconciled_claims` container | skips reconciliation |
+| 2 | A collection of extraction JSONs, not reconciled | Reconciliation agent → one golden JSON per claim (AUTO, GL, AUTO-2...) |
+| 3 | A golden JSON that fails the integrity check | FNOL Express agent |
+| 4 | A golden JSON (new, enriched or CSR-resubmitted) | Validation agent (checks + hints; it no longer creates the claim) |
+| 5 | Validation passed | Claim creation agent → Kong → Guidewire claim number |
+| 6 | Validation failed and the loop guard allows another attempt (max 5) | Enrichment agent, planned from validation hints → back to 4 |
+| 7 | Failed and the loop guard stops (not retryable, no actionable hint, 5 attempts, no progress, same failure twice, time budget, system down), or claim creation failed | FNOL Express agent |
+| 8 | A claim waiting on a CSR | `wait_for_csr` (LangGraph interrupt). The CSR's resubmit resumes at 4 |
 
 ![architecture](docs/architecture.png)
 
@@ -47,7 +54,11 @@ and [`.env.example`](.env.example). The modes are switched by environment settin
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | modes, rule source, model name |
+| GET | `/health` | modes, rule source, model name, circuit breaker states |
+| POST | `/requests` | submit a request (`transaction_id`, `case_id`, ...); 422 on a bad payload, 202 queued, 200 if the transaction id was already sent |
+| GET | `/requests/{transaction_id}` | request status, reason code, result (claim numbers, drafts) |
+| GET | `/requests?status=READY` | the queue, oldest first |
+| POST | `/requests/process-next` | work the oldest READY request (timer trigger), or set `FNOL_WORKER=on` |
 | POST | `/cases/{case_id}/run` | run one email's extraction JSONs from Cosmos DB |
 | GET | `/cases/{case_id}` | current state of a case |
 | POST | `/cases/reconciled` | run from an already reconciled golden claim |

@@ -21,6 +21,7 @@ az cosmosdb sql container create -g $RG -a $COSMOS -d fnol -n checkpoints -p /pa
 az cosmosdb sql container create -g $RG -a $COSMOS -d fnol -n reconciled_claims -p /case_id
 # audit events; --ttl -1 lets FNOL_AUDIT_TTL_DAYS expire old events (omit the setting to keep them)
 az cosmosdb sql container create -g $RG -a $COSMOS -d fnol -n audit_events -p /case_id --ttl -1
+az cosmosdb sql container create -g $RG -a $COSMOS -d fnol -n request_queue -p /transaction_id
 ```
 
 Load the default business rules (and the sample emails, for a test environment) from your machine
@@ -47,6 +48,7 @@ az webapp config appsettings set -g $RG -n $APP --settings \
   SCM_DO_BUILD_DURING_DEPLOYMENT=true PRE_BUILD_COMMAND="pip install -U pip" \
   FNOL_INPUT_SOURCE=cosmos FNOL_CHECKPOINTER=cosmos FNOL_CONFIG_SOURCE=cosmos FNOL_CLAIM_STORE=cosmos \
   FNOL_AUDIT_SINK=cosmos FNOL_LOG_FORMAT=json FNOL_LOG_LEVEL=INFO \
+  FNOL_REQUEST_QUEUE=cosmos FNOL_WORKER=on \
   FNOL_LLM=azure FNOL_INTEGRATIONS=placeholder \
   COSMOSDB_ENDPOINT=https://$COSMOS.documents.azure.com:443/ COSMOSDB_DATABASE=fnol \
   FOUNDRY_PROJECT_ENDPOINT=https://<resource>.services.ai.azure.com/api/projects/<project> \

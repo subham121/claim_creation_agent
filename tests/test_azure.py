@@ -84,7 +84,7 @@ def test_rules_override_revert_and_reject_typos():
         ["STP_MIN_FIELD_CONFIDENCE", "MAX_RETRIES"]
     assert config.MAX_RETRIES == 1
     config.apply_overrides({})
-    assert config.MAX_RETRIES == 3 and config.STP_MIN_FIELD_CONFIDENCE == 0.95
+    assert config.MAX_RETRIES == 5 and config.STP_MIN_FIELD_CONFIDENCE == 0.95
     with pytest.raises(Exception):
         config.apply_overrides({"max_retrys": 1})
 
@@ -94,7 +94,7 @@ def test_cosmos_config_store_applies_document_and_survives_missing_one():
     assert store.load() == ["MAX_RETRIES"] and config.MAX_RETRIES == 2
     assert config.ACTIVE_SOURCE == "cosmos:r@v7"
     CosmosConfigStore(FakeContainer(doc=None), "r").load()
-    assert config.MAX_RETRIES == 3
+    assert config.MAX_RETRIES == 5
 
 
 def test_settings_check_reports_missing_azure_values():

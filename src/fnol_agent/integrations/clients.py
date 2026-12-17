@@ -46,7 +46,7 @@ class CustomerDataAPI(Protocol):
 
 
 class ClaimCreationAPI(Protocol):
-    def create_claim(self, idempotency_key: str, body: dict) -> dict: ...
+    def create_claim(self, idempotency_key: str, body: dict, headers: Optional[dict] = None) -> dict: ...
     def find_by_ref(self, external_ref: str) -> Optional[dict]: ...
 
 
@@ -110,16 +110,16 @@ class GuidewireClient:
         m = r.json()["matches"]
         return m[0] if m else None
 
-    def create_claim(self, idempotency_key: str, body: dict) -> dict:
+    def create_claim(self, idempotency_key: str, body: dict, headers: Optional[dict] = None) -> dict:
         last_err = None
+        sent = {**(headers or {}), "Idempotency-Key": idempotency_key}
         for attempt in range(1, config.GW_MAX_RETRIES + 1):
             if attempt > 1:
                 note_retry("guidewire.create_claim", attempt, last_err or "")
                 if config.GW_RETRY_BACKOFF_S:
                     time.sleep(config.GW_RETRY_BACKOFF_S * (attempt - 1))
             try:
-                r = self.http.post(config.ENDPOINTS.gw_claims, json=body,
-                                   headers={"Idempotency-Key": idempotency_key})
+                r = self.http.post(config.ENDPOINTS.gw_claims, json=body, headers=sent)
                 if r.status_code in (200, 201):
                     return r.json()
                 if r.status_code in (502, 503, 504):
@@ -161,6 +161,12 @@ class Clients:
     def from_http(cls, http: httpx.Client) -> "Clients":
         return cls(PolicyClient(http), ClaimsSearchClient(http), CustomerDataClient(http),
                    GuidewireClient(http), FnolExpressClient(http), http)
+
+    def guarded(self, breakers) -> "Clients":
+        """Same clients behind per-API circuit breakers (resilience.py)."""
+        return Clients(breakers.wrap(self.policy, "policy"), breakers.wrap(self.claims, "claims_search"),
+                       breakers.wrap(self.customer, "customer_data"), breakers.wrap(self.guidewire, "guidewire"),
+                       breakers.wrap(self.fnol_express, "fnol_express"), self.http)
 
     def audited(self, auditor) -> "Clients":
         """Same clients with every call recorded as a tool span (and every HTTP request as an api_call)."""

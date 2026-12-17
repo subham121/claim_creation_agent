@@ -5,7 +5,7 @@ import jsonschema
 import pytest
 
 from fnol_agent import config
-from fnol_agent.agents import enrichment, reconciliation, stp_gate, validation
+from fnol_agent.agents import claim_creation, enrichment, reconciliation, stp_gate, validation
 from fnol_agent.ingest import FolderSource, validate_documents
 from fnol_agent.integrations.guidewire_mapper import to_guidewire
 from fnol_agent.mock_services import app as mock
@@ -101,13 +101,20 @@ def test_missing_field_is_reported_for_enrichment():
     assert res.verdict == Verdict.MISSING_REQUIRED and res.missing == ["driver_name"]
 
 
-def test_validation_agent_calls_middleware_only_on_pass():
+def test_validation_only_validates_and_claim_creation_uses_kong_contract():
     c = local_clients()
-    res, created, _ = validation.run(_golden("case_01_auto_stp"), c.policy, c.claims, c.guidewire)
-    assert res.verdict == Verdict.PASS and created["claim_number"].startswith("CLM-AU-")
-    res, created, _ = validation.run(_golden("case_06_low_confidence"), c.policy, c.claims, c.guidewire)
-    assert res.verdict == Verdict.LOW_CONFIDENCE and created is None
-    assert res.missing == ["insured_phone", "vehicle_vin"]
+    g = _golden("case_01_auto_stp")
+    res, _ = validation.run(g, c.policy, c.claims)
+    assert res.verdict == Verdict.PASS and [x.status for x in res.checks] == ["PASS"] * 6
+    assert not mock.CREATED                                            # validation never creates a claim
+    out, sent, _ = claim_creation.create(g, c.guidewire, transaction_id="TX-1", correlation_id="run-1")
+    assert out.claim_number.startswith("CLM-AU-")
+    assert sent["headers"] == {"Idempotency-Key": "EM-1001-AUTO", "X-Transaction-Id": "TX-1",
+                               "X-Correlation-Id": "run-1"}
+    res, _ = validation.run(_golden("case_06_low_confidence"), c.policy, c.claims)
+    assert res.verdict == Verdict.LOW_CONFIDENCE and res.missing == ["insured_phone", "vehicle_vin"]
+    assert {(h.code, h.field) for h in res.hints} == {("LOW_CONFIDENCE", "insured_phone"),
+                                                       ("LOW_CONFIDENCE", "vehicle_vin")}
 
 
 def test_enrichment_confirms_low_confidence_and_never_overwrites():
@@ -180,6 +187,7 @@ def test_orchestrator_routes_every_hop():
     out = orch.run_case("case_02_auto_gl_mixed")
     assert _hops(out) == ["reconciliation_agent",
                           "validation_agent", "enrichment_agent", "validation_agent",          # AUTO
+                          "claim_creation_agent",
                           "validation_agent", "enrichment_agent", "validation_agent",          # GL
                           "fnol_express_agent", "wait_for_csr"]
 
@@ -190,18 +198,41 @@ def test_reconciled_input_skips_reconciliation():
     assert _hops(out)[0] == "validation_agent" and out.claims[0].status == "CLAIM_CREATED"
 
 
-def test_three_retries_then_fnol_express(monkeypatch):
+def test_loop_stops_after_five_attempts(monkeypatch):
+    """An enrichment source that keeps answering but never satisfies validation: the cap is MAX_RETRIES (5)."""
     monkeypatch.setattr(config, "STOP_ON_NO_PROGRESS", False)
-    g = _golden("case_01_auto_stp")
-    del g.fields["driver_name"]                                  # no system of record can supply it
-    out = default_orchestrator(SAMPLES).run_reconciled(g)
-    assert _hops(out).count("enrichment_agent") == 3
-    assert _hops(out)[-2:] == ["fnol_express_agent", "wait_for_csr"]
-    assert out.claims[0].status == "AWAITING_CSR" and out.claims[0].retries == 3
-
-
-def test_no_progress_stops_retries_early():
+    monkeypatch.setattr(config, "LOOP_REPEAT_LIMIT", 10)
+    monkeypatch.setattr(config, "ENRICHABLE_FIELDS", config.ENRICHABLE_FIELDS | {"driver_name"})
+    monkeypatch.setattr(config, "ENRICHMENT_ACTIONS", {
+        "customer_lookup": {**config.ENRICHMENT_ACTIONS["customer_lookup"],
+                            "provides": {**config.ENRICHMENT_ACTIONS["customer_lookup"]["provides"],
+                                         "driver_name": "driver_name"}}})
     g = _golden("case_01_auto_stp")
     del g.fields["driver_name"]
     out = default_orchestrator(SAMPLES).run_reconciled(g)
-    assert _hops(out).count("enrichment_agent") == 1 and out.claims[0].status == "AWAITING_CSR"
+    assert _hops(out).count("enrichment_agent") == 5
+    assert _hops(out)[-2:] == ["fnol_express_agent", "wait_for_csr"]
+    assert out.claims[0].status == "AWAITING_CSR" and out.claims[0].retries == 5
+    assert any("MAX_RETRIES" in r for r in out.claims[0].reasons)
+
+
+def test_same_failure_twice_stops_the_loop(monkeypatch):
+    monkeypatch.setattr(config, "STOP_ON_NO_PROGRESS", False)
+    monkeypatch.setattr(config, "ENRICHABLE_FIELDS", config.ENRICHABLE_FIELDS | {"driver_name"})
+    monkeypatch.setattr(config, "ENRICHMENT_ACTIONS", {
+        "customer_lookup": {**config.ENRICHMENT_ACTIONS["customer_lookup"],
+                            "provides": {**config.ENRICHMENT_ACTIONS["customer_lookup"]["provides"],
+                                         "driver_name": "driver_name"}}})
+    g = _golden("case_01_auto_stp")
+    del g.fields["driver_name"]
+    out = default_orchestrator(SAMPLES).run_reconciled(g)
+    assert _hops(out).count("enrichment_agent") == 1
+    assert any("REPEATED_FAILURE" in r for r in out.claims[0].reasons)
+
+
+def test_unfixable_field_goes_straight_to_fnol_express():
+    g = _golden("case_01_auto_stp")
+    del g.fields["driver_name"]                                  # no system of record can supply it
+    out = default_orchestrator(SAMPLES).run_reconciled(g)
+    assert _hops(out).count("enrichment_agent") == 0 and out.claims[0].status == "AWAITING_CSR"
+    assert any("NO_ACTIONABLE_HINT" in r for r in out.claims[0].reasons)

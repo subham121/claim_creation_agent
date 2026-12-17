@@ -20,8 +20,12 @@ from .observability import Auditor, InMemoryAuditSink, NullAuditSink, PayloadPol
 from .graphs.orchestration import build_orchestration_graph
 from .ingest import FolderSource, InputSource
 from .integrations.clients import Clients, build_clients
+from .integrations.resilience import Breakers
+
+BREAKERS = Breakers()          # process-wide: protects every case this worker handles
 from .llm import Reasoner, build_reasoner
-from .models import GoldenClaim
+from .models import GoldenClaim, split_claim_key
+from .state import new_slot
 from .settings import Settings
 
 
@@ -64,13 +68,14 @@ class CaseOutcome:
 class Orchestrator:
     def __init__(self, source: InputSource, clients: Clients | None = None, checkpointer=None,
                  tie_breaker: Reasoner | None = None, claim_store: ClaimStore | None = None,
-                 auditor: Auditor | None = None):
+                 auditor: Auditor | None = None, breakers: Breakers | None = None):
         self.source = source
         self.claims = claim_store if claim_store is not None else InMemoryClaimStore()
         self.auditor = auditor or Auditor(InMemoryAuditSink())
         if hasattr(tie_breaker, "add_callbacks"):                  # model calls -> llm_call audit events
             tie_breaker.add_callbacks(self.auditor.callback_handler())
-        clients = (clients or build_clients("mock")).audited(self.auditor)
+        self.breakers = breakers or BREAKERS
+        clients = (clients or build_clients("mock")).guarded(self.breakers).audited(self.auditor)
         self.graph = build_orchestration_graph(source, clients, checkpointer or InMemorySaver(), tie_breaker,
                                                self.claims, self.auditor)
 
@@ -101,14 +106,22 @@ class Orchestrator:
                            status="WAITING_FOR_CSR" if waiting else result.get("status", "?"),
                            claims=claims, waiting_for_csr=waiting, history=result.get("history", []))
 
-    def run_case(self, case_ref: str) -> CaseOutcome:
-        """Request = the collection of extraction JSONs of one email (folder path or Cosmos case_id).
-        Re-running a finished case replays it; claim creation is idempotent, so no duplicate claim."""
+    def resolve_case_id(self, case_ref: str) -> str:
         try:
-            case_id = self.source.load_case(case_ref)[0]["case_id"]
+            return self.source.load_case(case_ref)[0]["case_id"]
         except (LookupError, KeyError, OSError):
-            case_id = str(case_ref)
-        return self._invoke("run_case", case_id, {"case_ref": case_ref, "case_id": case_id, "history": []})
+            return str(case_ref)
+
+    def run_case(self, case_ref: str, transaction_id: Optional[str] = None,
+                 received_at: Optional[str] = None) -> CaseOutcome:
+        """Request = the collection of extraction JSONs of one email (folder path or Cosmos case_id).
+        If the reconciled_claims container already holds golden JSONs for the case they are used instead.
+        Claim creation is idempotent, so re-running a case never creates a second claim."""
+        case_id = self.resolve_case_id(case_ref)
+        request = {"transaction_id": transaction_id, "case_id": case_id, "case_ref": case_ref,
+                   "received_at": received_at}
+        return self._invoke("run_case", case_id, {"case_ref": case_ref, "case_id": case_id, "request": request,
+                                                  "history": []})
 
     def state(self, case_id: str) -> Optional[CaseOutcome]:
         """Current checkpointed state of a case, or None if it was never run."""
@@ -119,19 +132,21 @@ class Orchestrator:
         return out
 
     def _require_waiting(self, claim_key: str) -> str:
-        case_id, _, lob = claim_key.rpartition("-")
-        snap = self.graph.get_state(self._cfg(case_id)) if case_id else None
-        slot = (snap.values.get("claims", {}).get(lob) if snap and snap.values else None)
+        try:
+            case_id, key = split_claim_key(claim_key)
+        except ValueError:
+            raise UnknownClaim(f"{claim_key} is not a claim key")
+        snap = self.graph.get_state(self._cfg(case_id))
+        slot = (snap.values.get("claims", {}).get(key) if snap and snap.values else None)
         if not slot or slot.get("status") != "AWAITING_CSR" or not snap.interrupts:
             raise UnknownClaim(f"{claim_key} is not waiting for a CSR")
         return case_id
 
     def run_reconciled(self, golden: GoldenClaim) -> CaseOutcome:
         """Request = an already reconciled golden JSON (orchestrator skips reconciliation)."""
-        slot = {"claim_key": golden.claim_key, "lob": golden.lob, "golden": golden.model_dump(),
-                "status": "NEW", "retries": 0}
+        slot = new_slot(golden.model_dump(), golden.claim_key, golden.lob, stage="RECEIVED")
         state = {"case_ref": golden.case_id, "case_id": golden.case_id, "reconciled": True,
-                 "claims": {golden.lob: slot}, "history": []}
+                 "request": {"case_id": golden.case_id}, "claims": {golden.slot: slot}, "history": []}
         return self._invoke("run_reconciled", golden.case_id, state)
 
     def csr_resubmit(self, claim_key: str, overrides: dict, csr_user: str = "csr") -> CaseOutcome:
@@ -161,7 +176,8 @@ def build_orchestrator(s: Settings | None = None) -> Orchestrator:
         raise RuntimeError("invalid configuration: " + "; ".join(problems))
 
     client = None
-    if "cosmos" in (s.input_source, s.checkpointer, s.config_source, s.claim_store, s.audit_sink):
+    if "cosmos" in (s.input_source, s.checkpointer, s.config_source, s.claim_store, s.audit_sink,
+                    s.request_queue):
         from .azure_cosmos import cosmos_client
         client = cosmos_client(s.cosmos)
 
@@ -201,3 +217,15 @@ def build_orchestrator(s: Settings | None = None) -> Orchestrator:
 
     return Orchestrator(source, build_clients(s.integrations), cp, build_reasoner(s.llm, s.openai), store,
                         auditor)
+
+
+def build_intake(orch: Orchestrator, s: Settings | None = None):
+    """The intake service (request queue + worker) for an orchestrator, from settings."""
+    from .intake import InMemoryRequestQueue, IntakeService
+    s = s or Settings()
+    if s.request_queue == "cosmos":
+        from .azure_cosmos import CosmosRequestQueue
+        queue = CosmosRequestQueue.from_settings(s.cosmos)
+    else:
+        queue = InMemoryRequestQueue()
+    return IntakeService(queue, orch)

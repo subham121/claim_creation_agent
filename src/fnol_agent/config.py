@@ -15,8 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 # --- STP policy (WBS 1.3) ---
 STP_MIN_FIELD_CONFIDENCE = 0.95      # (ASSUMPTION) applies to every *required* field
 EMAIL_ONLY_MAX_SHARE = 0.50          # share of required fields that may come only from the email body
-MAX_RETRIES = 3                      # validate -> enrich -> validate cycles before FNOL Express
+MAX_RETRIES = 5                      # validate -> enrich -> validate cycles before FNOL Express
 STOP_ON_NO_PROGRESS = True           # end retries early if enrichment changed nothing (pointless to repeat)
+LOOP_MAX_SECONDS = 300               # wall-clock budget for one claim's enrich/validate loop
+LOOP_REPEAT_LIMIT = 2                # same validation fingerprint this many times in a row -> stop
 CONFLICT_MIN_CONFIDENCE = 0.90       # a differing value at or above this, from a non-email source, is a conflict
 
 # Free-text fields: different wording is not a conflict; source priority decides
@@ -36,6 +38,17 @@ REQUIRED_FIELDS = {
 # Fields that systems of record can fill (WBS 6.1). Anything else missing goes to a CSR.
 ENRICHABLE_FIELDS = {"insured_name", "insured_phone", "insured_email", "agency_name",
                      "vehicle_make_model", "vehicle_vin"}
+
+# --- Reconciliation strategy (see docs/PIPELINE_DESIGN.md §4) ---
+# priority_first: the highest-priority document type wins, confidence breaks ties (strict precedence).
+# weighted_score: score = priority weight x field confidence x classification confidence, summed over the
+#                 documents that agree; the highest score wins (agreement between sources counts).
+RECONCILIATION_STRATEGY = "priority_first"
+PRIORITY_DECAY = 0.85                # weighted_score: weight of rank r = PRIORITY_DECAY ** r
+MIN_CANDIDATE_CONFIDENCE = 0.30      # extracted values below this are ignored as noise
+LOB_MIN_CONFIDENCE = 0.60            # LOB tag below this: document is shared context, not a claim of its own
+CLAIM_IDENTITY_FIELDS = {"AUTO": ["policy_number", "date_of_loss", "vehicle_vin"],
+                         "GL": ["policy_number", "date_of_loss", "claimant_name"]}
 
 # --- Source priority (WBS 1.2 field precedence matrix). Lower index wins. ---
 DEFAULT_PRIORITY = ["ACORD_2", "ACORD_3", "ACORD_1", "POLICE_REPORT", "MEDICAL_REPORT", "REPAIR_ESTIMATE",
@@ -76,6 +89,25 @@ class Endpoints:
 
 
 ENDPOINTS = Endpoints()
+
+# --- Enrichment planner: actions (APIs) and which hint codes they answer (docs/PIPELINE_DESIGN.md §7) ---
+# inputs: golden fields the request needs; provides: golden field <- response key
+ENRICHMENT_ACTIONS: dict[str, dict] = {
+    "customer_lookup": {"client": "customer", "inputs": ["policy_number"],
+                        "provides": {"insured_name": "insured_name", "insured_phone": "insured_phone",
+                                     "insured_email": "insured_email", "agency_name": "agency_name",
+                                     "vehicle_make_model": "vehicle_make_model", "vehicle_vin": "vehicle_vin"}},
+}
+HINT_ACTIONS = {"MISSING_FIELD": ["customer_lookup"], "LOW_CONFIDENCE": ["customer_lookup"],
+                "EMAIL_ONLY": ["customer_lookup"], "INVALID_FORMAT": ["customer_lookup"]}
+
+# --- Circuit breaker per external API (consecutive failures -> open for a cool-down) ---
+BREAKER_FAILURE_THRESHOLD = 5
+BREAKER_RESET_SECONDS = 60.0
+
+# --- Intake (request queue) ---
+REQUEST_MAX_AGE_HOURS = 72          # older requests are rejected as stale
+REQUEST_LEASE_SECONDS = 600         # an IN_PROGRESS request not finished by then is put back as READY
 HTTP_TIMEOUT_S = float(os.getenv("FNOL_HTTP_TIMEOUT", "10"))
 GW_MAX_RETRIES = 3
 GW_RETRY_BACKOFF_S = 0.0         # seconds; multiplied by the attempt number (set e.g. 2.0 in Azure)
@@ -91,6 +123,19 @@ class BusinessRules(BaseModel):
     email_only_max_share: Optional[float] = Field(None, ge=0, le=1)
     max_retries: Optional[int] = Field(None, ge=0, le=10)
     stop_on_no_progress: Optional[bool] = None
+    loop_max_seconds: Optional[int] = Field(None, ge=1)
+    loop_repeat_limit: Optional[int] = Field(None, ge=1, le=10)
+    reconciliation_strategy: Optional[str] = Field(None, pattern="^(priority_first|weighted_score)$")
+    priority_decay: Optional[float] = Field(None, gt=0, le=1)
+    min_candidate_confidence: Optional[float] = Field(None, ge=0, le=1)
+    lob_min_confidence: Optional[float] = Field(None, ge=0, le=1)
+    claim_identity_fields: Optional[dict[str, list[str]]] = None
+    enrichment_actions: Optional[dict[str, dict]] = None
+    hint_actions: Optional[dict[str, list[str]]] = None
+    breaker_failure_threshold: Optional[int] = Field(None, ge=1)
+    breaker_reset_seconds: Optional[float] = Field(None, ge=0)
+    request_max_age_hours: Optional[int] = Field(None, ge=1)
+    request_lease_seconds: Optional[int] = Field(None, ge=10)
     conflict_min_confidence: Optional[float] = Field(None, ge=0, le=1)
     free_text_fields: Optional[list[str]] = None
     triage_flag_fields: Optional[list[str]] = None

@@ -67,7 +67,7 @@ class ClaimCreationAPIPlaceholder:
     find_by_ref(external_ref) -> the created claim or None
     """
 
-    def create_claim(self, idempotency_key: str, body: dict) -> dict:
+    def create_claim(self, idempotency_key: str, body: dict, headers: Optional[dict] = None) -> dict:
         # TODO(D07, D08, D09): POST {KONG_BASE}/guidewire/claims with Idempotency-Key header
         raise _pending("Kong / Guidewire claim creation", "S20 / D07-D09")
 

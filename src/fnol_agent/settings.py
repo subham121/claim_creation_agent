@@ -13,6 +13,8 @@ Modes let the same code run in Azure and on a laptop:
                                                   or deterministic fallbacks only
     FNOL_INTEGRATIONS   placeholder | mock        third-party APIs: not-yet-built placeholders, or local dummies
     FNOL_AUDIT_SINK     cosmos | memory | off     where audit events (agent timing, tokens, API calls) are stored
+    FNOL_REQUEST_QUEUE  cosmos | memory           where intake requests are queued (FIFO)
+    FNOL_WORKER         on | off                  run the queue worker inside the web app
     FNOL_LOG_FORMAT     json | text               structured JSON lines (App Service) or readable text
 
 Secrets: prefer managed identity (no keys). COSMOSDB_KEY / OPENAI_API_KEY are optional fallbacks and
@@ -39,6 +41,7 @@ class CosmosSettings:
     checkpoints_container: str = field(default_factory=lambda: _env("COSMOSDB_CHECKPOINTS_CONTAINER", "checkpoints"))
     claims_container: str = field(default_factory=lambda: _env("COSMOSDB_CLAIMS_CONTAINER", "reconciled_claims"))
     audit_container: str = field(default_factory=lambda: _env("COSMOSDB_AUDIT_CONTAINER", "audit_events"))
+    requests_container: str = field(default_factory=lambda: _env("COSMOSDB_REQUESTS_CONTAINER", "request_queue"))
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,9 @@ class Settings:
     integrations: str = field(default_factory=lambda: _env("FNOL_INTEGRATIONS", "mock"))
     samples_dir: str = field(default_factory=lambda: _env("FNOL_SAMPLES_DIR", "samples"))
     sqlite_path: str = field(default_factory=lambda: _env("FNOL_SQLITE_PATH", ".fnol_checkpoints.db"))
+    request_queue: str = field(default_factory=lambda: _env("FNOL_REQUEST_QUEUE", "memory"))
+    worker: str = field(default_factory=lambda: _env("FNOL_WORKER", "off"))                  # on | off
+    worker_poll_seconds: float = field(default_factory=lambda: float(_env("FNOL_WORKER_POLL_SECONDS", "5")))
     audit_sink: str = field(default_factory=lambda: _env("FNOL_AUDIT_SINK", "memory"))
     audit_capture_payloads: bool = field(default_factory=lambda: _env("FNOL_AUDIT_CAPTURE_PAYLOADS", "true").lower() == "true")
     audit_max_payload_chars: int = field(default_factory=lambda: int(_env("FNOL_AUDIT_MAX_PAYLOAD_CHARS", "20000")))
@@ -88,12 +94,13 @@ class Settings:
         allowed = {"input_source": {"cosmos", "folder"}, "checkpointer": {"cosmos", "sqlite", "memory"},
                    "config_source": {"cosmos", "defaults"}, "claim_store": {"cosmos", "memory", "off"},
                    "llm": {"azure", "off"}, "audit_sink": {"cosmos", "memory", "off"},
-                   "log_format": {"json", "text"}, "integrations": {"placeholder", "mock"}}
+                   "log_format": {"json", "text"}, "integrations": {"placeholder", "mock"},
+                   "request_queue": {"cosmos", "memory"}, "worker": {"on", "off"}}
         for name, values in allowed.items():
             if getattr(self, name) not in values:
                 problems.append(f"FNOL_{name.upper()}={getattr(self, name)!r}; expected one of {sorted(values)}")
         uses_cosmos = "cosmos" in (self.input_source, self.checkpointer, self.config_source, self.claim_store,
-                                   self.audit_sink)
+                                   self.audit_sink, self.request_queue)
         if uses_cosmos and not self.cosmos.endpoint:
             problems.append("COSMOSDB_ENDPOINT is required when any FNOL_* setting is 'cosmos'")
         if self.llm == "azure":
@@ -110,4 +117,5 @@ def azure_profile() -> dict[str, str]:
     """The App Service settings for a full Azure deployment (documented in deploy/README.md)."""
     return {"FNOL_INPUT_SOURCE": "cosmos", "FNOL_CHECKPOINTER": "cosmos", "FNOL_CONFIG_SOURCE": "cosmos",
             "FNOL_CLAIM_STORE": "cosmos", "FNOL_AUDIT_SINK": "cosmos", "FNOL_LOG_FORMAT": "json",
+            "FNOL_REQUEST_QUEUE": "cosmos", "FNOL_WORKER": "on",
             "FNOL_LLM": "azure", "FNOL_INTEGRATIONS": "placeholder"}

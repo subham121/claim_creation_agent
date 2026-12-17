@@ -40,7 +40,7 @@ LOGGER_NAME = "workflow"
 _ctx: contextvars.ContextVar[dict[str, Any]] = contextvars.ContextVar("workflow_log_ctx", default={})
 _path: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("workflow_log_path", default=None)
 
-CONTEXT_FIELDS = ("run_id", "case_id", "claim_key", "node", "step")
+CONTEXT_FIELDS = ("run_id", "transaction_id", "case_id", "claim_key", "node", "step")
 INTERRUPT_NAMES = {"GraphInterrupt", "NodeInterrupt", "GraphBubbleUp"}   # LangGraph pause, not a failure
 
 
@@ -100,7 +100,8 @@ class TextFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         ctx = getattr(record, "ctx", None) or current_context()
-        tags = " ".join(f"{k}={ctx[k]}" for k in ("run_id", "case_id", "claim_key", "node") if ctx.get(k))
+        tags = " ".join(f"{k}={ctx[k]}" for k in ("run_id", "transaction_id", "case_id", "claim_key", "node")
+                        if ctx.get(k))
         ts = datetime.fromtimestamp(record.created).strftime("%H:%M:%S.%f")[:-3]
         line = f"{ts} {record.levelname:<5} [{tags}] {record.getMessage()}"
         if record.exc_info:

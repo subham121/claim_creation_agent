@@ -46,6 +46,7 @@ def main() -> None:
         cfg = db.create_container_if_not_exists(s.config_container, PartitionKey("/id"))
         db.create_container_if_not_exists(s.checkpoints_container, PartitionKey("/partition_key"))
         db.create_container_if_not_exists(s.claims_container, PartitionKey("/case_id"))
+        db.create_container_if_not_exists(s.requests_container, PartitionKey("/transaction_id"))
         db.create_container_if_not_exists(s.audit_container, PartitionKey("/case_id"),
                                           default_ttl=-1)        # -1: items may carry their own ttl
 

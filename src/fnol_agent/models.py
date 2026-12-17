@@ -1,6 +1,7 @@
 """Data contracts: the input document (one per attachment) and the golden claim (one per case + LOB)."""
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Any, Literal, Optional
 
@@ -111,14 +112,32 @@ class GoldenClaim(BaseModel):
     notes: list[str] = []
     siblings: list[str] = []          # other LOB claims from the same email
     text_findings: list[TextFinding] = []
+    group: int = 1                    # 2, 3... when one email reports several claims of the same LOB
+    identity: dict[str, Any] = {}     # what separates this claim from its siblings (policy, date, VIN...)
+
+    @property
+    def slot(self) -> str:
+        """Key of this claim inside the case state: AUTO, GL, or AUTO-2 for a second Auto claim."""
+        return self.lob if self.group <= 1 else f"{self.lob}-{self.group}"
 
     @property
     def claim_key(self) -> str:
-        return f"{self.case_id}-{self.lob}"
+        return f"{self.case_id}-{self.slot}"
 
     def value(self, name: str) -> Any:
         f = self.fields.get(name)
         return None if f is None else f.value
+
+
+_CLAIM_KEY = re.compile(r"^(?P<case>.+)-(?P<slot>(?P<lob>AUTO|GL)(?:-(?P<group>\d+))?)$")
+
+
+def split_claim_key(claim_key: str) -> tuple[str, str]:
+    """`EM-1002-AUTO` -> ("EM-1002", "AUTO"); `EM-1002-AUTO-2` -> ("EM-1002", "AUTO-2")."""
+    m = _CLAIM_KEY.match(claim_key or "")
+    if not m:
+        raise ValueError(f"not a claim key: {claim_key!r}")
+    return m["case"], m["slot"]
 
 
 class Verdict(str, Enum):
@@ -136,11 +155,57 @@ class Verdict(str, Enum):
 RETRYABLE = {Verdict.MISSING_REQUIRED, Verdict.LOW_CONFIDENCE}
 
 
+class Hint(BaseModel):
+    """What a failed check suggests enrichment could do about it. Validation writes these; the
+    enrichment planner turns each into an API request (see agents/enrichment.py, config.HINT_ACTIONS)."""
+    code: str                         # MISSING_FIELD, LOW_CONFIDENCE, EMAIL_ONLY, INVALID_FORMAT, ...
+    field: str
+    retryable: bool = True            # False: no system can fix it (conflict, triage, invalid policy)
+    detail: str = ""
+    lookup_keys: dict[str, Any] = {}  # values enrichment can use to look the field up (policy_number...)
+
+
+class CheckResult(BaseModel):
+    """Outcome of one validation check (one rule or one external verification API)."""
+    check: str                        # REQUIRED_FIELDS, DATA_QUALITY, POLICY_VERIFICATION, DUPLICATE_SEARCH, STP
+    status: Literal["PASS", "FAIL", "SKIPPED", "ERROR"]
+    code: Optional[str] = None        # machine-readable reason, e.g. POLICY_LAPSED
+    message: str = ""
+    fields: list[str] = []
+    hints: list[Hint] = []
+    request: Optional[dict[str, Any]] = None     # typed request sent (contracts.py), for traceability
+    response: Optional[dict[str, Any]] = None    # parsed response
+
+
 class ValidationResult(BaseModel):
     verdict: Verdict
     missing: list[str] = []          # fields enrichment should fill or confirm
     reasons: list[str] = []
     duplicate_of: Optional[str] = None
+    checks: list[CheckResult] = []   # every check that ran, in order
+    hints: list[Hint] = []           # enrichment hints from all failed checks
+
+    def fingerprint(self) -> str:
+        """Same verdict + same open hints = no progress (used by the loop circuit breaker)."""
+        return self.verdict.value + "|" + ",".join(sorted(f"{h.code}:{h.field}" for h in self.hints))
+
+
+class EnrichmentCall(BaseModel):
+    action: str                       # config.ENRICHMENT_ACTIONS key, e.g. customer_lookup
+    request: dict[str, Any] = {}
+    status: Literal["OK", "NOT_FOUND", "ERROR", "SKIPPED"] = "OK"
+    filled: list[str] = []
+    confirmed: list[str] = []
+    conflicts: list[str] = []
+    error: Optional[str] = None
+
+
+class EnrichmentAttempt(BaseModel):
+    iteration: int
+    hints: list[Hint] = []
+    calls: list[EnrichmentCall] = []
+    unresolved: list[str] = []        # hint fields no action could address
+    changed: bool = False
 
 
 class StpResult(BaseModel):
